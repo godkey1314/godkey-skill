@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -587,6 +588,329 @@ class TestGodKeyGate(unittest.TestCase):
             (repo / "src" / "app.py").write_text("def run(): return 2\n", encoding="utf-8")
             res_tracked_block = run_cli("check-sync", "--mode", "hotfix", "--project-root", str(repo), cwd=repo)
             self.assertNotEqual(res_tracked_block.returncode, 0)
+
+    # ------------------------------------------------------------------
+    # 9. 可插拔质量门禁（qualityGates）配置校验、执行、过滤、超时与不可豁免
+    # ------------------------------------------------------------------
+    def test_quality_gates_execution_validation_filtering_and_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            run_cli("init", "--profile", "full", "--project-root", str(repo), cwd=repo)
+            cfg_path = repo / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+            # 1) 非法 schema 必须清晰报错（bool 冒充数字、重复名称、未知字段、NaN/Infinity、cwd 绝对路径/穿越）
+            for label, bad_gates, expect_kw in [
+                ("bool timeout", [{"name": "lint", "command": "{python} -c \"pass\"", "timeout": True}], "timeout"),
+                ("dup name", [{"name": "dup", "command": ["{python}", "-c", "pass"]}, {"name": "dup", "command": ["{python}", "-c", "pass"]}], "重复"),
+                ("unknown key", [{"name": "lint", "command": ["{python}", "-c", "pass"], "timeoutSec": 10}], "未知字段"),
+                ("escape cwd", [{"name": "esc", "command": ["{python}", "-c", "pass"], "cwd": ".."}], "路径穿越"),
+                ("abs cwd", [{"name": "abs", "command": ["{python}", "-c", "pass"], "cwd": str(repo)}], "相对路径"),
+            ]:
+                cfg_path.write_text(json.dumps({**base_cfg, "qualityGates": bad_gates}, ensure_ascii=False, indent=2), encoding="utf-8")
+                res_bad = run_cli("audit", "--project-root", str(repo), cwd=repo)
+                self.assertNotEqual(res_bad.returncode, 0, label)
+                self.assertIn(expect_kw, res_bad.stderr, label)
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "qualityGates": [{"name": "nan-t", "command": ["{python}", "-c", "pass"], "timeout": float("nan")}],
+                    },
+                    ensure_ascii=False,
+                    allow_nan=True,
+                ),
+                encoding="utf-8",
+            )
+            res_nan = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_nan.returncode, 0)
+            self.assertIn("timeout", res_nan.stderr)
+
+            # 2) 配置：字符串命令引号占位符 + whenChanged 根目录 **/*.py & src/**/*.py & 点目录 .github/** + advisory 软告警
+            good_cfg = {
+                **base_cfg,
+                "qualityGates": [
+                    {
+                        "name": "core-check",
+                        "command": '"{python}" -c "import pathlib, sys; sys.exit(0 if pathlib.Path(\'gate.ok\').exists() else 1)"',
+                        "modes": ["commit", "archive", "strict"],
+                    },
+                    {
+                        "name": "advisory-style",
+                        "command": ["{python}", "-c", "import sys; print('style hint'); sys.exit(1)"],
+                        "modes": ["commit", "archive"],
+                        "required": False,
+                    },
+                    {
+                        "name": "py-glob-check",
+                        "command": ["{python}", "-c", "import pathlib; pathlib.Path('py_glob.ran').write_text('1')"],
+                        "modes": ["commit", "archive"],
+                        "whenChanged": ["**/*.py"],
+                    },
+                    {
+                        "name": "dotdir-only",
+                        "command": ["{python}", "-c", "import sys; sys.exit(1)"],
+                        "modes": ["commit", "archive"],
+                        "whenChanged": [".github/**"],
+                    },
+                    {
+                        "name": "config-only",
+                        "command": ["{python}", "-c", "import pathlib; pathlib.Path('cfg.ran').write_text('1')"],
+                        "modes": ["commit", "strict"],
+                        "whenChanged": ["ruff.toml"],
+                    },
+                ],
+            }
+            cfg_path.write_text(json.dumps(good_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: init with quality gates")
+
+            # audit 应透出 qualityGates 摘要
+            res_audit = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_audit.returncode, 0, res_audit.stdout + res_audit.stderr)
+            self.assertIn("qualityGates (5 项启用)", res_audit.stdout)
+            self.assertIn("core-check", res_audit.stdout)
+
+            # 纯文档改动在 commit 模式下跳过 qualityGates
+            (repo / "doc" / "04-功能设计" / "notes.md").write_text("# 笔记\n\n纯文档说明补充。\n", encoding="utf-8")
+            res_pure_doc = run_cli("check-sync", "--mode", "commit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_pure_doc.returncode, 0, res_pure_doc.stdout + res_pure_doc.stderr)
+            self.assertIn("跳过", res_pure_doc.stdout)
+
+            # 非代码配置文件（ruff.toml）+ 根目录 root.py + github/x.py（非点目录）验证：
+            # ruff.toml 不被误判为纯文档、**/*.py 命中 root.py、.github/** 不误命中 github/x.py
+            (repo / "gate.ok").write_text("ok\n", encoding="utf-8")
+            (repo / "ruff.toml").write_text("line-length = 100\n", encoding="utf-8")
+            (repo / "root.py").write_text("R = 1\n", encoding="utf-8")
+            (repo / "github").mkdir()
+            (repo / "github" / "x.txt").write_text("not dotdir\n", encoding="utf-8")
+            res_noncode = run_cli("check-sync", "--mode", "commit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_noncode.returncode, 0, res_noncode.stdout + res_noncode.stderr)
+            self.assertTrue((repo / "py_glob.ran").is_file(), "**/*.py 应正向命中根目录 root.py")
+            self.assertTrue((repo / "cfg.ran").is_file(), "ruff.toml 应触发 config-only 门禁")
+            self.assertIn("[dotdir-only] SKIP", res_noncode.stdout)
+            (repo / "gate.ok").unlink()
+
+            # 建功能包 + 改源码 + 同步文档；gate.ok 缺失时 archive 必须阻断（即使写了 doc-sync-waiver 也不可绕过）
+            run_cli("new", "质量门禁功能", "--state", "active", "--project-root", str(repo), cwd=repo)
+            pkg = [p for p in (repo / "doc" / "09-迭代变更" / "02-进行中").iterdir() if p.is_dir()][0]
+            fill_feature_artifacts(pkg, "质量门禁功能")
+            (repo / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+
+            res_arch_fail = run_cli("archive", "质量门禁功能", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_arch_fail.returncode, 0)
+            self.assertIn("core-check", res_arch_fail.stderr)
+            self.assertIn("[advisory]", res_arch_fail.stdout)
+            self.assertIn("[dotdir-only] SKIP", res_arch_fail.stdout)
+
+            # 创建 gate.ok 后 -> ARCHIVE PASS
+            (repo / "gate.ok").write_text("ok\n", encoding="utf-8")
+            res_arch_ok = run_cli("archive", "质量门禁功能", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_arch_ok.returncode, 0, res_arch_ok.stdout + res_arch_ok.stderr)
+            self.assertIn("ARCHIVE PASS", res_arch_ok.stdout)
+            self.assertIn("[core-check] PASS", res_arch_ok.stdout)
+
+            # 3) 超时杀进程树保护（派生孙进程 + 合理 1.0s 超时）
+            timeout_cfg = {
+                **base_cfg,
+                "qualityGates": [
+                    {
+                        "name": "slow-tree-gate",
+                        "command": [
+                            "{python}",
+                            "-c",
+                            "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); time.sleep(20)",
+                        ],
+                        "timeout": 1.0,
+                        "modes": ["strict"],
+                    },
+                ],
+            }
+            cfg_path.write_text(json.dumps(timeout_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            (repo / "src" / "app.py").write_text("VALUE = 3\n", encoding="utf-8")
+            res_timeout = run_cli("check-sync", "--mode", "strict", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_timeout.returncode, 0)
+            self.assertIn("TIMEOUT", res_timeout.stderr)
+
+    # ------------------------------------------------------------------
+    # 10. 变更规模护栏（scopeLimits）：warnFiles / blockFiles / maxModules / hotfixMaxFiles
+    # ------------------------------------------------------------------
+    def test_scope_limits_warn_block_modules_and_hotfix_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            for mod in ("mod_a", "mod_b"):
+                (repo / "src" / mod).mkdir(parents=True)
+                (repo / "src" / mod / "a.py").write_text("X = 1\n", encoding="utf-8")
+            (repo / "tests").mkdir()
+            (repo / "tests" / "test_a.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
+            run_cli("init", "--profile", "full", "--project-root", str(repo), cwd=repo)
+            cfg_path = repo / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+            # 非法 scopeLimits（blockFiles < warnFiles、未知字段）必须清晰报错
+            cfg_path.write_text(
+                json.dumps({**base_cfg, "scopeLimits": {"warnFiles": 5, "blockFiles": 2}}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            res_bad_lim = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_bad_lim.returncode, 0)
+            self.assertIn("blockFiles", res_bad_lim.stderr)
+
+            cfg_path.write_text(
+                json.dumps({**base_cfg, "scopeLimits": {"maxFiles": 10}}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            res_unk_lim = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_unk_lim.returncode, 0)
+            self.assertIn("未知字段", res_unk_lim.stderr)
+
+            # 合法配置：warnFiles=1, blockFiles=2, maxModulesPerPackage=1, hotfixMaxFiles=2
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "scopeLimits": {
+                            "warnFiles": 1,
+                            "blockFiles": 2,
+                            "maxModulesPerPackage": 1,
+                            "hotfixMaxFiles": 2,
+                            "includeTests": False,
+                        },
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: init scope limits")
+
+            # 改 2 个源码文件（跨 2 个模块）+ 1 个测试文件 + 同步功能设计 -> 触发 warnFiles 与 maxModules 告警，但不触发 blockFiles
+            (repo / "src" / "mod_a" / "a.py").write_text("X = 2\n", encoding="utf-8")
+            (repo / "src" / "mod_b" / "a.py").write_text("X = 2\n", encoding="utf-8")
+            (repo / "tests" / "test_a.py").write_text("def test_ok(): assert 2 == 2\n", encoding="utf-8")
+            (repo / "doc" / "04-功能设计" / "sync.md").write_text("# 同步\n\n同步双模块调整说明。\n", encoding="utf-8")
+
+            res_warn = run_cli("check-sync", "--mode", "strict", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout + res_warn.stderr)
+            self.assertIn("scopeLimits.warnFiles=1", res_warn.stdout)
+            self.assertIn("scopeLimits.maxModulesPerPackage=1", res_warn.stdout)
+
+            # 自定义 hotfixMaxFiles=2 允许 2 个业务文件走 hotfix
+            run_cli(
+                "hotfix",
+                "--title", "双文件小修",
+                "--symptom", "症状",
+                "--root-cause", "根因",
+                "--files", "src/mod_a/a.py, src/mod_b/a.py",
+                "--verify", "验证通过",
+                "--project-root", str(repo),
+                cwd=repo,
+            )
+            res_hf = run_cli("check-sync", "--mode", "hotfix", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_hf.returncode, 0, res_hf.stdout + res_hf.stderr)
+
+            # 再新增第 3 个源码文件 -> 超过 blockFiles=2 必须硬阻断（且 includeTests=True 会把测试文件也计入上限）
+            (repo / "src" / "mod_a" / "b.py").write_text("Y = 1\n", encoding="utf-8")
+            res_block = run_cli("check-sync", "--mode", "strict", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_block.returncode, 0)
+            self.assertIn("scopeLimits.blockFiles=2", res_block.stderr)
+
+            # 删掉第 3 个源码文件，仅留 2 源码 + 1 测试；切换 includeTests=True 后总数=3 > 2 仍阻断
+            (repo / "src" / "mod_a" / "b.py").unlink()
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "scopeLimits": {"warnFiles": 1, "blockFiles": 2, "hotfixMaxFiles": 2, "includeTests": True},
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            res_inc_test = run_cli("check-sync", "--mode", "strict", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_inc_test.returncode, 0)
+            self.assertIn("源码+测试文件", res_inc_test.stderr)
+
+    # ------------------------------------------------------------------
+    # 11. 边界联动：--staged 脏工作区提示、非 Git 仍跑 qualityGates、独立 review 包跳过 qualityGates
+    # ------------------------------------------------------------------
+    def test_quality_gates_staged_dirty_nongit_and_review_package(self) -> None:
+        # 1) --staged 脏工作区提示 + 独立 review 包跳过 qualityGates
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
+            run_cli("init", "--profile", "full", "--project-root", str(repo), cwd=repo)
+            cfg_path = repo / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "qualityGates": [
+                            {"name": "always-ok-commit", "command": ["{python}", "-c", "pass"], "modes": ["commit"]},
+                            {"name": "always-fail-archive", "command": ["{python}", "-c", "import sys; sys.exit(1)"], "modes": ["archive"]},
+                        ],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: init")
+
+            # 暂存一处改动 + 工作区再留未暂存改动 -> --staged 应提示工作区偏差且放行 commit 门禁
+            (repo / "src" / "a.py").write_text("A = 2\n", encoding="utf-8")
+            (repo / "doc" / "04-功能设计" / "a.md").write_text("# A\n\n更新 A 的业务行为说明。\n", encoding="utf-8")
+            run_git(repo, "add", "src/a.py", "doc/04-功能设计/a.md")
+            (repo / "src" / "a.py").write_text("A = 3\n", encoding="utf-8")
+            res_staged = run_cli("check-sync", "--staged", "--mode", "commit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_staged.returncode, 0, res_staged.stdout + res_staged.stderr)
+            self.assertIn("未暂存改动", res_staged.stdout)
+            self.assertIn("[always-ok-commit] PASS", res_staged.stdout)
+
+            # 独立审查包 archive 应跳过 always-fail-archive
+            run_cli("new", "审查_边界检查", "--type", "review", "--state", "active", "--project-root", str(repo), cwd=repo)
+            rpkg = [p for p in (repo / "doc" / "09-迭代变更" / "02-进行中").iterdir() if "审查_边界检查" in p.name][0]
+            (rpkg / "04-审查.md").write_text(
+                "<!-- godkey-package-type: review -->\n# 独立审查报告\n\n## 视角 A\n已核查业务规则无缺陷。\n\n## 视角 B\n已盲审真实 diff，无破窗与测试污染。\n",
+                encoding="utf-8",
+            )
+            res_rev = run_cli("archive", "审查_边界检查", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_rev.returncode, 0, res_rev.stdout + res_rev.stderr)
+            self.assertIn("ARCHIVE PASS", res_rev.stdout)
+
+        # 2) 非 Git 目录配置了 qualityGates 仍应执行（不因 non-git 被跳过）
+        with tempfile.TemporaryDirectory() as tmp:
+            nongit = Path(tmp)
+            run_cli("init", "--profile", "lite", "--project-root", str(nongit), cwd=nongit)
+            cfg_path = nongit / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "qualityGates": [
+                            {"name": "nongit-fail", "command": ["{python}", "-c", "import sys; sys.exit(1)"], "modes": ["strict"]},
+                        ],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            res_ng = run_cli("check-sync", "--mode", "strict", "--project-root", str(nongit), cwd=nongit)
+            self.assertNotEqual(res_ng.returncode, 0)
+            self.assertIn("nongit-fail", res_ng.stderr)
 
 
 if __name__ == "__main__":

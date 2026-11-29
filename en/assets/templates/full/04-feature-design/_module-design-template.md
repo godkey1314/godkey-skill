@@ -22,6 +22,8 @@
 
 ## 4. API Contracts
 
+> Below is a common REST JSON response example. Replace it with your project's actual external protocol (REST / GraphQL / RPC / CLI / event messages, etc.) and unified response envelope.
+
 ### Endpoint 1: `[METHOD] /api/...`
 - **Purpose & Auth**: [TODO]
 - **Request Parameters**:

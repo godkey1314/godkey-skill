@@ -26,4 +26,4 @@ doc/
 
 ## Upgrading to Full
 
-When the project grows to multiple business modules, multiple database tables, or independent deployment workflows, split the 3 static files into the `01~08` directories, rename `04-changes/` to `09-changes/`, and replace `.godkey.json` with the full profile template (updating `profile`, `changesDir`, and `staticSyncRules`).
+When the project grows to multiple business modules, multiple database tables, or independent deployment workflows, split the 3 static files into the `01~08` directories, rename `04-changes/` to `09-changes/`, and upgrade `.godkey.json` based on the full profile template (updating `profile`, `changesDir`, and `staticSyncRules` while preserving and merging your customized `qualityGates`, `scopeLimits`, and `codePathHints`).

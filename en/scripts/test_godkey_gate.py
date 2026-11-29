@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -547,6 +548,296 @@ class TestEnglishGodKeyGate(unittest.TestCase):
             (repo / "src" / "app.py").write_text("def run(): return 2\n", encoding="utf-8")
             res_tracked_block = run_cli("check-sync", "--mode", "hotfix", "--project-root", str(repo), cwd=repo)
             self.assertNotEqual(res_tracked_block.returncode, 0)
+
+    def test_quality_gates_execution_validation_filtering_and_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "app.py").write_text("VALUE = 1\n", encoding="utf-8")
+            run_cli("init", "--profile", "full", "--project-root", str(repo), cwd=repo)
+            cfg_path = repo / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+            for label, bad_gates, expect_kw in [
+                ("bool timeout", [{"name": "lint", "command": "{python} -c \"pass\"", "timeout": True}], "timeout"),
+                ("dup name", [{"name": "dup", "command": ["{python}", "-c", "pass"]}, {"name": "dup", "command": ["{python}", "-c", "pass"]}], "Duplicate"),
+                ("unknown key", [{"name": "lint", "command": ["{python}", "-c", "pass"], "timeoutSec": 10}], "unknown field"),
+                ("escape cwd", [{"name": "esc", "command": ["{python}", "-c", "pass"], "cwd": ".."}], "traversal"),
+                ("abs cwd", [{"name": "abs", "command": ["{python}", "-c", "pass"], "cwd": str(repo)}], "relative"),
+            ]:
+                cfg_path.write_text(json.dumps({**base_cfg, "qualityGates": bad_gates}, indent=2), encoding="utf-8")
+                res_bad = run_cli("audit", "--project-root", str(repo), cwd=repo)
+                self.assertNotEqual(res_bad.returncode, 0, label)
+                self.assertIn(expect_kw, res_bad.stderr, label)
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "qualityGates": [{"name": "nan-t", "command": ["{python}", "-c", "pass"], "timeout": float("nan")}],
+                    },
+                    allow_nan=True,
+                ),
+                encoding="utf-8",
+            )
+            res_nan = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_nan.returncode, 0)
+            self.assertIn("timeout", res_nan.stderr)
+
+            good_cfg = {
+                **base_cfg,
+                "qualityGates": [
+                    {
+                        "name": "core-check",
+                        "command": '"{python}" -c "import pathlib, sys; sys.exit(0 if pathlib.Path(\'gate.ok\').exists() else 1)"',
+                        "modes": ["commit", "archive", "strict"],
+                    },
+                    {
+                        "name": "advisory-style",
+                        "command": ["{python}", "-c", "import sys; print('style hint'); sys.exit(1)"],
+                        "modes": ["commit", "archive"],
+                        "required": False,
+                    },
+                    {
+                        "name": "py-glob-check",
+                        "command": ["{python}", "-c", "import pathlib; pathlib.Path('py_glob.ran').write_text('1')"],
+                        "modes": ["commit", "archive"],
+                        "whenChanged": ["**/*.py"],
+                    },
+                    {
+                        "name": "dotdir-only",
+                        "command": ["{python}", "-c", "import sys; sys.exit(1)"],
+                        "modes": ["commit", "archive"],
+                        "whenChanged": [".github/**"],
+                    },
+                    {
+                        "name": "config-only",
+                        "command": ["{python}", "-c", "import pathlib; pathlib.Path('cfg.ran').write_text('1')"],
+                        "modes": ["commit", "strict"],
+                        "whenChanged": ["ruff.toml"],
+                    },
+                ],
+            }
+            cfg_path.write_text(json.dumps(good_cfg, indent=2), encoding="utf-8")
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: init with quality gates")
+
+            res_audit = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_audit.returncode, 0, res_audit.stdout + res_audit.stderr)
+            self.assertIn("qualityGates (5 enabled)", res_audit.stdout)
+            self.assertIn("core-check", res_audit.stdout)
+
+            (repo / "doc" / "04-feature-design" / "notes.md").write_text("# Notes\n\nPure documentation note.\n", encoding="utf-8")
+            res_pure_doc = run_cli("check-sync", "--mode", "commit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_pure_doc.returncode, 0, res_pure_doc.stdout + res_pure_doc.stderr)
+            self.assertIn("skipped", res_pure_doc.stdout)
+
+            (repo / "gate.ok").write_text("ok\n", encoding="utf-8")
+            (repo / "ruff.toml").write_text("line-length = 100\n", encoding="utf-8")
+            (repo / "root.py").write_text("R = 1\n", encoding="utf-8")
+            (repo / "github").mkdir()
+            (repo / "github" / "x.txt").write_text("not dotdir\n", encoding="utf-8")
+            res_noncode = run_cli("check-sync", "--mode", "commit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_noncode.returncode, 0, res_noncode.stdout + res_noncode.stderr)
+            self.assertTrue((repo / "py_glob.ran").is_file(), "**/*.py should match root.py")
+            self.assertTrue((repo / "cfg.ran").is_file(), "ruff.toml should trigger config-only gate")
+            self.assertIn("SKIP [dotdir-only]", res_noncode.stdout)
+            (repo / "gate.ok").unlink()
+
+            run_cli("new", "quality-gate-feature", "--state", "active", "--project-root", str(repo), cwd=repo)
+            pkg = [p for p in (repo / "doc" / "09-changes" / "02-active").iterdir() if p.is_dir()][0]
+            fill_feature_artifacts(pkg, "quality-gate-feature")
+            (repo / "src" / "app.py").write_text("VALUE = 2\n", encoding="utf-8")
+
+            res_arch_fail = run_cli("archive", "quality-gate-feature", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_arch_fail.returncode, 0)
+            self.assertIn("core-check", res_arch_fail.stderr)
+            self.assertIn("[advisory]", res_arch_fail.stdout)
+            self.assertIn("SKIP [dotdir-only]", res_arch_fail.stdout)
+
+            (repo / "gate.ok").write_text("ok\n", encoding="utf-8")
+            res_arch_ok = run_cli("archive", "quality-gate-feature", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_arch_ok.returncode, 0, res_arch_ok.stdout + res_arch_ok.stderr)
+            self.assertIn("ARCHIVE PASS", res_arch_ok.stdout)
+            self.assertIn("OK [core-check] PASS", res_arch_ok.stdout)
+
+            timeout_cfg = {
+                **base_cfg,
+                "qualityGates": [
+                    {
+                        "name": "slow-tree-gate",
+                        "command": [
+                            "{python}",
+                            "-c",
+                            "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']); time.sleep(20)",
+                        ],
+                        "timeout": 1.0,
+                        "modes": ["strict"],
+                    },
+                ],
+            }
+            cfg_path.write_text(json.dumps(timeout_cfg, indent=2), encoding="utf-8")
+            (repo / "src" / "app.py").write_text("VALUE = 3\n", encoding="utf-8")
+            res_timeout = run_cli("check-sync", "--mode", "strict", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_timeout.returncode, 0)
+            self.assertIn("TIMEOUT", res_timeout.stderr)
+
+    def test_scope_limits_warn_block_modules_and_hotfix_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            for mod in ("mod_a", "mod_b"):
+                (repo / "src" / mod).mkdir(parents=True)
+                (repo / "src" / mod / "a.py").write_text("X = 1\n", encoding="utf-8")
+            (repo / "tests").mkdir()
+            (repo / "tests" / "test_a.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
+            run_cli("init", "--profile", "full", "--project-root", str(repo), cwd=repo)
+            cfg_path = repo / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+            cfg_path.write_text(
+                json.dumps({**base_cfg, "scopeLimits": {"warnFiles": 5, "blockFiles": 2}}, indent=2),
+                encoding="utf-8",
+            )
+            res_bad_lim = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_bad_lim.returncode, 0)
+            self.assertIn("blockFiles", res_bad_lim.stderr)
+
+            cfg_path.write_text(
+                json.dumps({**base_cfg, "scopeLimits": {"maxFiles": 10}}, indent=2),
+                encoding="utf-8",
+            )
+            res_unk_lim = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_unk_lim.returncode, 0)
+            self.assertIn("unknown field", res_unk_lim.stderr)
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "scopeLimits": {
+                            "warnFiles": 1,
+                            "blockFiles": 2,
+                            "maxModulesPerPackage": 1,
+                            "hotfixMaxFiles": 2,
+                            "includeTests": False,
+                        },
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: init scope limits")
+
+            (repo / "src" / "mod_a" / "a.py").write_text("X = 2\n", encoding="utf-8")
+            (repo / "src" / "mod_b" / "a.py").write_text("X = 2\n", encoding="utf-8")
+            (repo / "tests" / "test_a.py").write_text("def test_ok(): assert 2 == 2\n", encoding="utf-8")
+            (repo / "doc" / "04-feature-design" / "sync.md").write_text("# Sync\n\nUpdated dual-module behavior.\n", encoding="utf-8")
+
+            res_warn = run_cli("check-sync", "--mode", "strict", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_warn.returncode, 0, res_warn.stdout + res_warn.stderr)
+            self.assertIn("scopeLimits.warnFiles=1", res_warn.stdout)
+            self.assertIn("scopeLimits.maxModulesPerPackage=1", res_warn.stdout)
+
+            run_cli(
+                "hotfix",
+                "--title", "Two-file hotfix",
+                "--symptom", "Null check",
+                "--root-cause", "Missing guard",
+                "--files", "src/mod_a/a.py, src/mod_b/a.py",
+                "--verify", "Verified locally",
+                "--project-root", str(repo),
+                cwd=repo,
+            )
+            res_hf = run_cli("check-sync", "--mode", "hotfix", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_hf.returncode, 0, res_hf.stdout + res_hf.stderr)
+
+            (repo / "src" / "mod_a" / "b.py").write_text("Y = 1\n", encoding="utf-8")
+            res_block = run_cli("check-sync", "--mode", "strict", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_block.returncode, 0)
+            self.assertIn("scopeLimits.blockFiles=2", res_block.stderr)
+
+            (repo / "src" / "mod_a" / "b.py").unlink()
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "scopeLimits": {"warnFiles": 1, "blockFiles": 2, "hotfixMaxFiles": 2, "includeTests": True},
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            res_inc_test = run_cli("check-sync", "--mode", "strict", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_inc_test.returncode, 0)
+            self.assertIn("code + test files", res_inc_test.stderr)
+
+    def test_quality_gates_staged_dirty_nongit_and_review_package(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
+            run_cli("init", "--profile", "full", "--project-root", str(repo), cwd=repo)
+            cfg_path = repo / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "qualityGates": [
+                            {"name": "always-ok-commit", "command": ["{python}", "-c", "pass"], "modes": ["commit"]},
+                            {"name": "always-fail-archive", "command": ["{python}", "-c", "import sys; sys.exit(1)"], "modes": ["archive"]},
+                        ],
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: init")
+
+            (repo / "src" / "a.py").write_text("A = 2\n", encoding="utf-8")
+            (repo / "doc" / "04-feature-design" / "a.md").write_text("# A\n\nUpdated A feature spec.\n", encoding="utf-8")
+            run_git(repo, "add", "src/a.py", "doc/04-feature-design/a.md")
+            (repo / "src" / "a.py").write_text("A = 3\n", encoding="utf-8")
+            res_staged = run_cli("check-sync", "--staged", "--mode", "commit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_staged.returncode, 0, res_staged.stdout + res_staged.stderr)
+            self.assertIn("Unstaged working tree changes", res_staged.stdout)
+            self.assertIn("OK [always-ok-commit] PASS", res_staged.stdout)
+
+            run_cli("new", "review-boundary-check", "--type", "review", "--state", "active", "--project-root", str(repo), cwd=repo)
+            rpkg = [p for p in (repo / "doc" / "09-changes" / "02-active").iterdir() if "review-boundary-check" in p.name][0]
+            (rpkg / "04-review.md").write_text(
+                "<!-- godkey-package-type: review -->\n# Standalone Review Report\n\n## Lens A\nBusiness contracts verified with zero regressions.\n\n## Lens B\nContext-free diff hygiene check passed.\n",
+                encoding="utf-8",
+            )
+            res_rev = run_cli("archive", "review-boundary-check", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_rev.returncode, 0, res_rev.stdout + res_rev.stderr)
+            self.assertIn("ARCHIVE PASS", res_rev.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            nongit = Path(tmp)
+            run_cli("init", "--profile", "lite", "--project-root", str(nongit), cwd=nongit)
+            cfg_path = nongit / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        **base_cfg,
+                        "qualityGates": [
+                            {"name": "nongit-fail", "command": ["{python}", "-c", "import sys; sys.exit(1)"], "modes": ["strict"]},
+                        ],
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            res_ng = run_cli("check-sync", "--mode", "strict", "--project-root", str(nongit), cwd=nongit)
+            self.assertNotEqual(res_ng.returncode, 0)
+            self.assertIn("nongit-fail", res_ng.stderr)
 
 
 if __name__ == "__main__":

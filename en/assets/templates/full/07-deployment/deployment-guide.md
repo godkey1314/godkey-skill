@@ -5,9 +5,9 @@
 
 ## 1. Pre-Release Checklist
 
-- [ ] Feature package passed `godkey_gate.py check-sync` and static docs are synchronized
-- [ ] All tests pass with zero unresolved P0/P1 findings
-- [ ] Any migration SQL and new env vars in the package's `ops/` have been reviewed
+- [ ] Feature package passed all `godkey_gate.py check-sync` / `archive` gates (static doc sync + `.godkey.json` `qualityGates` + `scopeLimits` all green)
+- [ ] All tests pass with zero unresolved P0/P1 findings from orthogonal dual-lens review
+- [ ] Any migration SQL and new env vars in the package's `ops/` have been verified and synced to the static layer
 - [ ] Production backup completed (mandatory before any DB change)
 
 ## 2. Standard Release Steps

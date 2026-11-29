@@ -13,8 +13,9 @@ src/
 ]
 ```
 
-### Dependency Direction Rules
+### Dependency Direction & Scope Governance Rules
 - Interface -> Business -> Data / Capability (no reverse dependencies or layer skipping)
+- **Dependency convergence & anti-fake-split**: Module splits must achieve cohesive responsibility, genuinely fewer external dependencies, and independent constructability/testability — never slice files via syntax purely to lower line counts; keep feature iteration size aligned with `.godkey.json` `scopeLimits`
 - [TODO: Project-specific boundary rules]
 
 ## 2. Core Module Blueprints

@@ -5,4 +5,4 @@
 
 ---
 
-<!-- Recommended: append entries via `godkey_gate.py hotfix` -->
+<!-- Append new entries in chronological order; recommended: generate via `godkey_gate.py hotfix` -->

@@ -5,4 +5,4 @@
 
 ---
 
-<!-- 新增记录推荐直接运行 `godkey_gate.py hotfix` 生成 -->
+<!-- 新增记录请按时间顺序追加到末尾（与 `godkey_gate.py hotfix` 及门禁校验一致），推荐直接运行 `godkey_gate.py hotfix` 生成 -->

@@ -27,6 +27,19 @@ if hasattr(sys.stderr, "reconfigure"):
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES_ROOT = SKILL_ROOT / "assets" / "templates"
 
+_SCRIPT_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPT_DIR)
+
+from _gate_quality import (  # noqa: E402
+    evaluate_scope_limits,
+    format_quality_config_summary,
+    get_hotfix_max_files,
+    run_quality_gates,
+    validate_quality_gates_config,
+    validate_scope_limits_config,
+)
+
 STATE_DIRS: Dict[str, str] = {
     "draft": "01-draft",
     "active": "02-active",
@@ -331,6 +344,12 @@ def load_config(doc_root: Path) -> Optional[Dict]:
             merged[k] = {**merged[k], **v}
         else:
             merged[k] = v
+    merged["qualityGates"] = validate_quality_gates_config(
+        merged.get("qualityGates"), cfg_path, GateConfigError
+    )
+    merged["scopeLimits"] = validate_scope_limits_config(
+        merged.get("scopeLimits"), cfg_path, GateConfigError
+    )
     return merged
 
 
@@ -1010,6 +1029,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
     hotfix_file = changes_root / "hotfix-log.md"
     print(f"  hotfix-log.md: {'present' if hotfix_file.is_file() else 'MISSING'}")
+    for line in format_quality_config_summary(cfg):
+        print(line)
     return 0
 
 
@@ -1184,12 +1205,17 @@ def evaluate_sync(
     staged: bool = False,
     base_ref: Optional[str] = None,
     gate_mode: str = "archive",
+    meta: Optional[Dict] = None,
 ) -> Tuple[bool, List[str], List[str], List[str]]:
     infos: List[str] = []
     warnings: List[str] = []
     failures: List[str] = []
 
     if not is_git_repo(project_root):
+        if meta is not None:
+            meta["changed_paths"] = None
+            meta["is_pure_docs"] = False
+            meta["staged_worktree_dirty"] = False
         infos.append(f"Gate mode: {gate_mode} | Project mode: {mode} | Diff source: non-git")
         warnings.append("Non-Git directory: cannot verify static doc sync via git diff automatically; please review static snapshots manually.")
         return True, infos, warnings, failures
@@ -1256,11 +1282,14 @@ def evaluate_sync(
     dynamic_docs_changed: List[str] = []
     code_files: List[str] = []
     test_files: List[str] = []
+    non_doc_changed_paths: List[str] = []
     db_triggers: List[str] = []
     ops_triggers: List[str] = []
     arch_triggers: List[str] = []
     added_code_paths: List[str] = []
     dynamic_waiver_candidates: List[str] = []
+    pure_doc_exts = {".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc"}
+    pure_doc_names = {"LICENSE", "NOTICE", "AUTHORS", "CHANGELOG", "COPYING"}
 
     for entry in entries:
         rel = entry.path
@@ -1297,6 +1326,11 @@ def evaluate_sync(
             continue
 
         candidate_paths = [rel] + ([entry.old_path] if entry.old_path else [])
+        for cp in candidate_paths:
+            cp_path = Path(cp)
+            if cp_path.suffix.lower() not in pure_doc_exts and cp_path.name.upper() not in pure_doc_names:
+                non_doc_changed_paths.append(cp)
+
         if all(is_test_path(cp) for cp in candidate_paths):
             test_files.append(rel)
             continue
@@ -1360,11 +1394,34 @@ def evaluate_sync(
         f"Changes: code={len(code_files)} | tests={len(test_files)} | static_docs={len(static_docs_changed)} | dynamic_docs={len(dynamic_docs_changed)}"
     )
 
+    if meta is not None:
+        meta["changed_paths"] = sorted(set(non_doc_changed_paths))
+        meta["is_pure_docs"] = len(non_doc_changed_paths) == 0
+        staged_dirty = False
+        if staged:
+            dirty_tracked = run_git(project_root, ["diff", "--quiet"])[0] == 1
+            rc_ut, ut_out, _ = run_git(project_root, ["ls-files", "--others", "--exclude-standard"])
+            dirty_untracked = rc_ut == 0 and bool(ut_out.strip())
+            staged_dirty = dirty_tracked or dirty_untracked
+        meta["staged_worktree_dirty"] = staged_dirty
+
+    scope_warnings, scope_failures = evaluate_scope_limits(
+        code_files=code_files,
+        test_files=test_files,
+        cfg=cfg,
+        gate_mode=gate_mode,
+        module_dir_fn=module_dir_of,
+    )
+    warnings.extend(scope_warnings)
+    failures.extend(scope_failures)
+
     if gate_mode == "hotfix":
-        if len(code_files) > 1:
+        hotfix_limit = get_hotfix_max_files(cfg)
+        if len(code_files) > hotfix_limit:
+            limit_desc = "exceeds single-file hotfix scope" if hotfix_limit == 1 else f"exceeds hotfix limit ({hotfix_limit})"
             failures.append(
                 f"Hotfix gate rejected: {len(code_files)} business code files modified ({', '.join(code_files[:5])}); "
-                "exceeds single-file hotfix scope — create a feature package instead."
+                f"{limit_desc} — create a feature package instead."
             )
         if db_triggers or ops_triggers or arch_triggers:
             trig = db_triggers + ops_triggers + arch_triggers
@@ -1402,7 +1459,7 @@ def evaluate_sync(
                 infos.append(
                     f"  OK Dynamic progress (local disk check): matched active package(s) {', '.join(local_progs)}"
                 )
-            elif hotfix_local_only and len(code_files) <= 1 and not db_triggers and not ops_triggers and not arch_triggers:
+            elif hotfix_local_only and len(code_files) <= get_hotfix_max_files(cfg) and not db_triggers and not ops_triggers and not arch_triggers:
                 ok_hf, detail_hf = has_local_hotfix_for_files(
                     changes_root / "hotfix-log.md",
                     code_files,
@@ -1482,6 +1539,7 @@ def cmd_check_sync(args: argparse.Namespace) -> int:
             print(f"ERROR: Package not found: {args.package}", file=sys.stderr)
             return 1
 
+    sync_meta: Dict = {}
     passed, infos, warnings, failures = evaluate_sync(
         project_root=project_root,
         doc_root=doc_root,
@@ -1491,7 +1549,23 @@ def cmd_check_sync(args: argparse.Namespace) -> int:
         staged=args.staged,
         base_ref=args.base,
         gate_mode=args.mode,
+        meta=sync_meta,
     )
+
+    if mode in ("full", "lite") and cfg is not None:
+        q_passed, q_infos, q_warnings, q_failures = run_quality_gates(
+            project_root=project_root,
+            cfg=cfg,
+            gate_mode=args.mode,
+            changed_paths=sync_meta.get("changed_paths"),
+            is_pure_docs=bool(sync_meta.get("is_pure_docs", False)),
+            staged_worktree_dirty=bool(sync_meta.get("staged_worktree_dirty", False)),
+            force_run=False,
+        )
+        infos.extend(q_infos)
+        warnings.extend(q_warnings)
+        failures.extend(q_failures)
+        passed = passed and q_passed
 
     for line in infos:
         print(line)
@@ -1537,6 +1611,11 @@ def cmd_archive(args: argparse.Namespace) -> int:
         )
         return 1
 
+    dest_dir = changes_root / STATE_DIRS["archive"] / pkg_dir.name
+    if dest_dir.exists():
+        print(f"ERROR: Archive destination already exists: {dest_dir}", file=sys.stderr)
+        return 1
+
     tpl_pkg = TEMPLATES_ROOT / "change-package"
     pkg_type = read_package_type(pkg_dir)
     artifact_errors: List[str] = []
@@ -1579,6 +1658,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
         for note in artifact_notes:
             print(note)
 
+        sync_meta: Dict = {}
         passed, infos, warnings, failures = evaluate_sync(
             project_root=project_root,
             doc_root=doc_root,
@@ -1588,7 +1668,22 @@ def cmd_archive(args: argparse.Namespace) -> int:
             staged=False,
             base_ref=args.base,
             gate_mode="archive",
+            meta=sync_meta,
         )
+        q_passed, q_infos, q_warnings, q_failures = run_quality_gates(
+            project_root=project_root,
+            cfg=cfg,
+            gate_mode="archive",
+            changed_paths=sync_meta.get("changed_paths"),
+            is_pure_docs=False,
+            staged_worktree_dirty=False,
+            force_run=True,
+        )
+        infos.extend(q_infos)
+        warnings.extend(q_warnings)
+        failures.extend(q_failures)
+        passed = passed and q_passed
+
         for line in infos:
             print(line)
         for line in warnings:
@@ -1596,15 +1691,10 @@ def cmd_archive(args: argparse.Namespace) -> int:
         if not passed:
             for line in failures:
                 print(f"FAIL: {line}", file=sys.stderr)
-            print("ARCHIVE FAIL: Static doc sync gate failed; refusing to move into 99-archive/.", file=sys.stderr)
+            print("ARCHIVE FAIL: Gate checks failed (static doc sync / scope limits / quality gates); refusing to move into 99-archive/.", file=sys.stderr)
             return 1
 
-    dest_dir = changes_root / STATE_DIRS["archive"] / pkg_dir.name
     dest_dir.parent.mkdir(parents=True, exist_ok=True)
-    if dest_dir.exists():
-        print(f"ERROR: Archive destination already exists: {dest_dir}", file=sys.stderr)
-        return 1
-
     shutil.move(str(pkg_dir), str(dest_dir))
 
     prog = dest_dir / "02-progress.md"

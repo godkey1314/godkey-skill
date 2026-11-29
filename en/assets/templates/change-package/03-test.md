@@ -31,14 +31,25 @@
 
 ## 2. Test Report (Testing Workflow Pass 5)
 
-### Execution Summary
+### Execution Summary (Targeted Quick Run)
 - **Command run**: `[TODO]`
 - **Result**: Passed X / Total Y
 
+### `qualityGates` Execution Results (Matched to `.godkey.json`)
+| Gate | Command Executed | Result (PASS / FAIL / Not Configured) |
+|---|---|---|
+| [Write "None configured" if none] | | |
+
 ### Chain Verification Matrix
-| Chain | Test File | Real Dependency / Explicit Degradation Note | Status |
-|-------|-----------|---------------------------------------------|--------|
+| Chain | Test File (Durable Module Path) | Real Dependency / Explicit Degradation Note | Status |
+|---|---|---|---|
 | [TODO] | | | |
+
+### Test Hygiene & Anti-Goodhart Self-Check
+- [ ] All assertions verify observable business behavior (outputs / state / side effects / error semantics) — zero coverage-padding hollow tests or mock-call-count-only assertions
+- [ ] Zero test-cheating patterns (no constructor bypassing, lint/type suppression, or hand-rolled fake storage/framework engines)
+- [ ] Zero test-accommodating backdoor branches in production code (no null-checks, type probes, `if TESTING`, or relaxed validation)
+- [ ] All test files are placed by durable domain/module — zero process-named test files per task/batch/wave/ticket
 
 ### Uncovered Items & Follow-Up
 - [TODO: write "None" if fully covered]

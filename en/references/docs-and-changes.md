@@ -29,7 +29,7 @@ Applies to: cold-start initialization, selecting among the four operating modes,
 - Keep full anti-hallucination engineering discipline (verify framework versions, full codebase recon, layering, cleanup, pattern-spread review, real-chain tests) and sync existing repo docs.
 
 ### Upgrading from `lite` to `full`
-When a small project outgrows `lite`: split `01~03` into `01~08` directories, rename `04-changes/` to `09-changes/`, and **replace `.godkey.json` with `assets/templates/full/.godkey.json`** (updating `profile`, `changesDir`, and `staticSyncRules`). Existing archived packages stay intact.
+When a small project outgrows `lite`: split `01~03` into `01~08` directories, rename `04-changes/` to `09-changes/`, and **upgrade `.godkey.json` based on `assets/templates/full/.godkey.json` (updating `profile`, `changesDir`, and `staticSyncRules`) while preserving and merging any project-customized `qualityGates`, `scopeLimits`, and `codePathHints`**. Existing archived packages stay intact.
 
 ---
 
@@ -55,6 +55,10 @@ A real feature often spans multiple sessions and produces plans, progress logs, 
 ```
 
 - **Single cross-session resume point**: At the start of any follow-up session, read `02-active/<pkg>/01-plan.md` and `02-progress.md` to restore full context immediately.
+- **Single-package rhythm & multi-agent boundaries**:
+  - **One independently verifiable requirement = one feature package**: Avoid bundling loosely related requirements into an oversized mega-pipeline, and never fragment into per-worker sub-packages that cannot be verified independently;
+  - **Coordinator owns package lifecycle**: When multiple agents collaborate on one requirement, the coordinator exclusively creates the package, slices work in `01-plan.md` along **durable domain/module boundaries**, aggregates `02-progress.md`, executes dual-lens final review, and runs `move`/`archive`;
+  - **Worker permission boundaries**: Workers granted write permission for code or tests must self-read the project's core coding and testing standards before editing, never run `godkey_gate.py new` / `move` / `archive`, and never create temporary/process-named code or test files to avoid write conflicts.
 - **What happens to `ops/` at archive**: Sync final schema into the static DB snapshot and permanent env vars into static deployment docs; keep migration SQL and one-off scripts archived inside `99-archive/<pkg>/ops/` as an audit trail.
 - **Local-only dynamic layer (`.gitignore` compatible)**: If a project keeps `09-changes/` (or `04-changes/`) local via `.gitignore` and commits only static truth docs, `godkey_gate.py` automatically detects gitignored untracked dynamic paths and verifies active progress, `hotfix-log.md`, package artifacts, and package waivers directly on local disk (pass `--package <pkg>` explicitly when reading package waivers).
 
@@ -65,7 +69,7 @@ A real feature often spans multiple sessions and produces plans, progress logs, 
 Folder location *is* the state — **never maintain manual "In Progress / Done" status fields in Markdown prose**:
 
 ```text
-01-draft/  ──plan approved──▶  02-active/  ──static docs synced + archive PASS──▶  99-archive/
+01-draft/  ──plan approved──▶  02-active/  ──static docs synced + quality & scope gates PASS──▶  99-archive/
                                   │  ▲
                    experiment     │  │ resume work
                    paused         ▼  │
@@ -75,19 +79,19 @@ Folder location *is* the state — **never maintain manual "In Progress / Done" 
 | Folder | Meaning | Transition Command |
 |---|---|---|
 | `01-draft/` | Plan drafted, awaiting sign-off | `godkey_gate.py new <name> --state draft --project-root <root>` |
-| `02-active/` | Actively developed feature package | `godkey_gate.py new <name> --project-root <root>` or `move <name> active` |
+| `02-active/` | Actively developed feature package | `godkey_gate.py new <name> --state active --project-root <root>` or `godkey_gate.py move <name> active --project-root <root>` |
 | `03-paused/` | Shelved experiment or deferred work (out of active view, context preserved) | `godkey_gate.py move <name> paused --reason "..." --project-root <root>` |
-| `99-archive/` | Completed, verified, **static-doc-synced** history | **Exclusively** via `godkey_gate.py archive <name> --project-root <root>` |
+| `99-archive/` | Completed, verified, **static-sync + quality & scope gates all green** history | **Exclusively** via `godkey_gate.py archive <name> --project-root <root>` |
 
-- Standalone code reviews (with no active feature package) use `godkey_gate.py new review-<topic> --type review --state active --project-root <root>`, generating only `04-review.md` and validating it cleanly on `archive`.
+- Standalone code reviews (with no active feature package) use `godkey_gate.py new review-<topic> --type review --state active --project-root <root>`, generating only `04-review.md`, validating it independently on `archive`, and skipping `qualityGates`.
 
-> Never move packages into `99-archive/` manually, and never pass `--skip-git` inside a Git repository (rejected by the script).
+> Never move packages into `99-archive/` manually; never pass `--skip-git` inside a Git repository (rejected by the script); and never forge `godkey-package-type: review` inside a feature package to bypass the gate.
 
 ---
 
 ## 4. Hotfix Ledger
 
-For single-file, localized fixes confirmed in Pass 1 that do not alter blueprints, DB schema, or architecture, skip creating a package and run:
+For fixes confirmed in Pass 1 to touch at most `scopeLimits.hotfixMaxFiles` business files (default `1`), with a clear localized root cause and no changes to blueprints, architecture, DB schema, or deployment config, skip creating a package and run:
 
 ```bash
 python <skill-path>/scripts/godkey_gate.py hotfix \
@@ -101,13 +105,15 @@ python <skill-path>/scripts/godkey_gate.py hotfix \
 python <skill-path>/scripts/godkey_gate.py check-sync --mode hotfix --project-root <root>
 ```
 
-> `--mode hotfix` mechanically verifies: ① `hotfix-log.md` was updated; ② at most 1 business code file changed; ③ no DB/ops/architecture triggers fired. Exceeding any rule blocks and directs work into a feature package.
+> `--mode hotfix` mechanically verifies: ① `hotfix-log.md` was updated; ② modified business files do not exceed `scopeLimits.hotfixMaxFiles` (default `1`); ③ no DB/ops/architecture triggers fired; ④ all matching `qualityGates` passed. Exceeding any rule blocks and directs work into a standard feature package.
 
 ---
 
-## 5. Deterministic Gate & Sync Mapping
+## 5. `.godkey.json` Unified Gate Protocol (Static Sync + Quality Gates + Scope Guardrails)
 
-### Static Sync Triggers (Enforced by `godkey_gate.py check-sync`)
+`godkey_gate.py` uses `.godkey.json` as the single source of truth for gate configuration, prints a summary of configured **`qualityGates` and `scopeLimits`** during `audit`, and enforces **static doc sync + scope guardrails + quality gates** together in `check-sync` and `archive` — all three must be green to return `PASS`. All newly added config keys are optional and 100% backward-compatible with existing projects.
+
+### 1. Static Sync Triggers (`staticSyncRules` + `codePathHints`)
 
 | Change Signal (Git Diff + `ops/`) | `full` Required Target | `lite` Required Target | Rule Key |
 |---|---|---|---|
@@ -116,22 +122,103 @@ python <skill-path>/scripts/godkey_gate.py check-sync --mode hotfix --project-ro
 | Dependency manifests changed, or new top-level source module dir added | `03-architecture/` | `02-architecture-and-design.md` | `archDocs` |
 | Docker/deploy/env-example changed, or scripts / real rollout notes in `ops/` | `07-deployment/` | `01-project-overview.md` | `opsDocs` |
 
-### Auditable Waivers (Anti-Laziness, Anti-Poison-Pill)
-If a change genuinely does not impact a static doc category (e.g., internal refactoring preserving external contracts), add a concrete waiver on its own line in **the current package's `02-progress.md`** (minimum 12 chars with concrete technical/business rationale; vague excuses like "no doc update needed" are rejected, and non-package checks accept only waivers newly added in the current diff):
+> **Tip for customizing `codePathHints.db`**: To stay language-agnostic out of the box, default templates include broad wildcards like `*model*`, `*schema*`, and `*entity*`. If your project stores pure API DTOs, frontend view models, or form validation schemas in folders containing `model` or `schema`, override `codePathHints.db` in `.godkey.json` to match your actual ORM/migration/DDL paths (e.g., `["*.sql", "migrations", "src/db/models/*"]`) so non-DB edits do not false-trigger `dbDocs`.
+
+### 2. Pluggable Quality Gates (`qualityGates`)
+
+Any language or framework project can declare its authoritative lint, typecheck, format check, test, or build commands in `.godkey.json` for mechanical execution by `godkey_gate.py`:
+
+```json
+{
+  "qualityGates": [
+    {
+      "name": "lint",
+      "command": ["ruff", "check", "src"],
+      "modes": ["commit", "archive", "strict", "hotfix"],
+      "timeout": 120,
+      "cwd": ".",
+      "enabled": true,
+      "required": true,
+      "whenChanged": ["**/*.py"]
+    },
+    {
+      "name": "typecheck-and-test",
+      "command": "{python} -m pytest -q",
+      "modes": ["archive", "strict"],
+      "timeout": 300,
+      "cwd": ".",
+      "enabled": true,
+      "required": true
+    }
+  ]
+}
+```
+
+Examples for other languages (all declared via the exact same schema):
+- TypeScript / Node: `["npx", "eslint", "."]`, `["npm", "test"]`
+- Go: `["golangci-lint", "run"]`, `["go", "test", "./..."]`
+- Java / Maven / Gradle: `["mvn", "-q", "checkstyle:check", "test"]`, `["./gradlew", "check"]`
+- Rust: `["cargo", "clippy", "--", "-D", "warnings"]`, `["cargo", "test"]`
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | `string` | Gate name (required; used in report output) |
+| `command` | `string \| string[]` | Command to execute; prefer string-array form (e.g., `["{python}", "-m", "pytest"]`); supports `{python}` (current Python interpreter) and `{project_root}` placeholders (in string form, placeholders are safely expanded automatically — no need to wrap them in extra quotes manually) |
+| `modes` | `string[]` | Active gate modes from `commit` / `archive` / `strict` / `hotfix` (default `["archive", "strict"]`) |
+| `timeout` | `number` | Per-gate timeout in seconds (default `300`) |
+| `cwd` | `string` | Working directory relative to project root (default `"."`) |
+| `enabled` | `boolean` | Enable/disable switch (default `true`) |
+| `required` | `boolean` | When `true`, failure blocks the gate; when `false`, emits an advisory warning only (default `true`) |
+| `whenChanged` | `string[]` | Optional glob filters; runs only when at least one changed file matches (runs unconditionally per mode when omitted) |
+
+**Non-Bypassable Invariants**:
+- **No CLI bypass flags and no waivers accepted**: A failing `qualityGates` check means the code itself fails project standards — fix the code or update project-level config with team/user agreement;
+- **Automatic skip boundaries**: Pure doc edits automatically skip `qualityGates` under `commit` / `strict` / `hotfix`; feature `archive` **always runs** gates matching `archive` mode; standalone `--type review` archives automatically skip `qualityGates`.
+
+### 3. Scope Guardrails (`scopeLimits`)
+
+Prevents a single feature package from ballooning into an unreviewable mega-diff, or a hotfix from silently turning into a cross-file refactor (recommended configuration example below; `maxModulesPerPackage`, `warnFiles`, and `blockFiles` are **disabled by default** when unconfigured for 100% backward compatibility with existing projects):
+
+```json
+{
+  "scopeLimits": {
+    "hotfixMaxFiles": 1,
+    "maxModulesPerPackage": 5,
+    "warnFiles": 20,
+    "blockFiles": 40,
+    "modes": ["commit", "archive", "strict"],
+    "includeTests": false
+  }
+}
+```
+
+| Field | Default / Recommended | Behavior |
+|---|---|---|
+| `hotfixMaxFiles` | Default `1` | Max modified business code files allowed in `--mode hotfix`; exceeding blocks and requires a standard feature package |
+| `maxModulesPerPackage` | Disabled by default (recommended `5`) | Soft cap on top-level modules touched per package; when configured, exceeding emits a **strong warning** prompting a split or scope confirmation per blocking invariants |
+| `warnFiles` | Disabled by default (recommended `20`) | File-count warning threshold per package; when configured, exceeding emits a **strong warning** |
+| `blockFiles` | Disabled by default (recommended `40`) | Hard file-count cap per package; when configured, exceeding **blocks immediately and cannot be waived** (must split into smaller independent packages) |
+| `modes` | Default `["commit", "archive", "strict"]` | Gate modes where `warnFiles` / `blockFiles` / `maxModulesPerPackage` apply |
+| `includeTests` | Default `false` | Whether test files count toward file limits (defaults to business code files only so thorough testing is never penalized) |
+
+### 4. Auditable Static-Sync & Artifact Waivers (Docs Only — Never Valid for `qualityGates` / `scopeLimits`)
+If a change genuinely does not impact a static doc category (e.g., internal function rename or behavior-preserving performance tweak), add a concrete waiver on its own line in **the current package's `02-progress.md`** (minimum 12 chars with concrete technical/business rationale; vague excuses like "no doc update needed" are rejected, and non-package checks accept only waivers newly added in the current diff so historical waivers never become permanent poison pills):
 
 ```markdown
 <!-- doc-sync-waiver: featureDocs | Internal loop refactored to batch query with identical API and behavior -->
 ```
 
-For doc-only packages needing no tests or review, use in `03-test.md` / `04-review.md`:
+The CLI prints every `WAIVED` item prominently for human review. Similarly, for doc-only packages needing no tests or review, use in `03-test.md` / `04-review.md`:
 
 ```markdown
 <!-- artifact-waiver: test | Documentation-only clarification with zero executable code changes -->
 ```
 
-### Cross-Harness Hook Enforcement
-- Install the portable Git `pre-commit` hook in any project:
+> Reminder: These waiver markers have **zero effect** on `qualityGates` or `scopeLimits` blocking thresholds.
+
+### 5. Cross-Harness Hook Enforcement
+- Install the portable Git `pre-commit` hook in any project (works for all harnesses and manual commits):
   ```bash
   python <skill-path>/scripts/godkey_gate.py install-hook --project-root <root>
   ```
-- Harness-specific optional native hooks are documented in [hooks/README.md](../hooks/README.md).
+- Harness-specific native hook examples (including `pre-commit` + `qualityGates` per-mode combinations and multi-agent trigger advice) live in [hooks/README.md](../hooks/README.md).

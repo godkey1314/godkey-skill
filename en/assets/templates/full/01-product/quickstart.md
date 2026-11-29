@@ -28,6 +28,8 @@ cp .env.example .env
 
 ## 3. Common Dev Commands
 
+> Declare authoritative test, lint, typecheck, and build commands in `.godkey.json` under `qualityGates` (the single source of truth executed automatically by `godkey_gate.py check-sync` / `archive`), and keep the commands below synchronized with `qualityGates`.
+
 ```bash
 # Run full test suite
 [TODO]

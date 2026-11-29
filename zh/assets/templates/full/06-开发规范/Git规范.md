@@ -26,9 +26,10 @@
 | `perf` | 性能优化 |
 | `chore` | 构建、依赖、脚本与工具维护 |
 
-## 3. 安全与提交前红线
+## 3. 安全、多 Agent 协作与提交前红线
 
 - 禁止提交 `.env`、私钥、令牌、账密等敏感信息（仓库只保留 `.env.example`）；
 - 禁止对共享主干分支执行 `git push --force` 或 `git reset --hard`；
 - 禁止提交大段调试日志（`print`/`console.log`）或无意义注释代码；
-- 如启用 `godkey_gate.py install-hook`，提交前会自动校验代码与文档同步状态。
+- **多 Agent 工作区红线**：禁止覆盖工作区既有未提交改动，未经用户明确授权禁止自动执行 `commit`/`push`；并行施工须按长期领域/模块切界，两路必改同一既有文件时改为串行合并，严禁留存按批次/波次/工单命名的临时过程文件；
+- **统一门禁校验**：如启用 `godkey_gate.py install-hook`（或手动运行 `check-sync` / `archive`），提交与归档前会按 `.godkey.json` 统一校验静态文档同步、`qualityGates` 质量门禁与 `scopeLimits` 范围护栏（`qualityGates` 与 `scopeLimits` 阻断不可豁免）。

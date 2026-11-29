@@ -26,4 +26,4 @@ doc/
 
 ## 升级到完整版（Full）
 
-当项目出现多个业务模块、多张数据表或独立部署链路时，可将静态单文件平滑拆分为完整版 `01~08` 目录，并把 `04-迭代变更/` 重命名为 `09-迭代变更/`，同时将 `.godkey.json` 整体替换为完整版配置（同步更新 `profile`、`changesDir` 与 `staticSyncRules`）。
+当项目出现多个业务模块、多张数据表或独立部署链路时，可将静态单文件平滑拆分为完整版 `01~08` 目录，并把 `04-迭代变更/` 重命名为 `09-迭代变更/`，同时基于完整版配置升级 `.godkey.json`（同步更新 `profile`、`changesDir` 与 `staticSyncRules`，并保留合并已定制的 `qualityGates`、`scopeLimits` 与 `codePathHints`）。

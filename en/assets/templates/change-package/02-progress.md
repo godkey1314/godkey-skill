@@ -18,18 +18,26 @@
 - Initialized change package `{{PACKAGE_DIR}}`
 - Next step: [TODO]
 
+## Multi-Agent Collection & Verification (Optional — Leave Blank for Single-Agent)
+
+| Worker | Assigned Durable Module / Files | Confirmed Self-Read Standards | Collection & Real Diff Verification Status |
+|---|---|---|---|
+| [Leave blank for single-agent] | | Yes/No | |
+
 ## Key Decisions & Pitfalls
 
 - [TODO: Issue encountered -> root cause -> resolution; leave blank if none]
 
 ## Open Items & Residual Risks
 
-- [ ] [TODO: Next steps or known risks]
+- [ ] [TODO: Next steps, legacy broken-window debt, or known risks]
 
-## Static Doc Sync Record
+## Unified Gate Verification Record (Static Sync + `qualityGates` + `scopeLimits`)
 
-> Before archiving, `godkey_gate.py check-sync` verifies that code/SQL/ops changes have matching static truth doc updates.
-> If a change genuinely does not affect a static doc category, add an auditable waiver on its own line (minimum 12 chars with concrete reasoning):
+> Before archiving or committing, `godkey_gate.py check-sync` / `archive` uniformly verifies static truth doc sync, `scopeLimits` guardrails, and `.godkey.json` `qualityGates` — all three must pass for `PASS`.
+> If a change genuinely does not affect a static doc category, add an auditable waiver on its own line (minimum 12 chars with concrete reasoning; **waivers do NOT apply to `qualityGates` or `scopeLimits` blocking thresholds**):
 > `<!-- doc-sync-waiver: featureDocs|archDocs|dbDocs|opsDocs | concrete reason (min 12 chars) -->`
 
-- Static docs updated: [TODO]
+- **Static docs updated**: [TODO]
+- **`scopeLimits` check**: [Within limits / warning rationale & action]
+- **`qualityGates` actual run**: [All required qualityGates PASS / not configured]

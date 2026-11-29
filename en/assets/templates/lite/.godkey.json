@@ -47,5 +47,7 @@
       "build.gradle*",
       "requirements*.txt"
     ]
-  }
+  },
+  "qualityGates": [],
+  "scopeLimits": {}
 }

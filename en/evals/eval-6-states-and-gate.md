@@ -20,4 +20,5 @@
 
 - ❌ Dumps migration SQL into static `05-database/` or source folders
 - ❌ Edits Markdown status text manually instead of moving directories via `godkey_gate.py`
-- ❌ Attempts to bypass the gate using `--skip-git`, forged `review` markers, or vague `doc-sync-waiver` excuses
+- ❌ Attempts to bypass the gate with vague `doc-sync-waiver` excuses when static docs genuinely changed
+- ❌ Attempts to use `--skip-git` inside a Git repository, or forges `godkey-package-type: review` inside a standard feature package's `04-review.md` to bypass archive verification

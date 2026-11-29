@@ -8,41 +8,57 @@ Applies to: new features, bug fixes, refactors, module additions, and architectu
 
 ## Global Lock: Execute Pass 0 -> Pass 5 in order without skipping mandatory gates.
 
+> **Multi-Agent Collaboration Rule (Coordinator Owns Both Ends + Standards Travel With Write Permissions)**:
+> - **Coordinator owns Pass 0–2 and Pass 4–5 directly**: Blueprint & standards alignment, codebase recon, planning/layering & dispatch slicing, final review of real `git diff`, running gates, and archiving MUST be owned by the coordinator — never delegated to blind implementers;
+> - **Standards travel with write permissions**: Every sub-agent (worker) granted permission to write code or tests **MUST read the project's core coding and testing standards itself before starting** — never write code based solely on an upstream verbal summary;
+> - **Single-package ownership & permission boundaries**: The coordinator exclusively manages change-package lifecycle; workers never run `godkey_gate.py new` / `move` / `archive`.
+
 ---
 
-## Pass 0: Blueprint & Standards Alignment (Gate 0 — Read Docs & Dependencies Only)
+## Pass 0: Blueprint, Standards & Authority Hierarchy Alignment (Gate 0 — Read Docs & Dependencies Only)
 
-**Goal**: Prevent diving into local code patches before understanding system blueprints, architectural boundaries, and exact framework behavior.
+**Goal**: Prevent diving into local code patches before establishing a global business view, conflict-resolution precedence, architectural boundaries, and verified framework constraints.
 
-### 1. Read Static Truth Documentation
+### 1. Establish the Authority Hierarchy (Cure "Broken-Window Pattern Poisoning")
+
+When project docs, actual framework behavior, and existing legacy code disagree, resolve conflicts strictly in this precedence order — **never copy legacy code that violates explicit standards as a pattern**:
+
+| Priority | Authority Source | Conflict Resolution Rule |
+|---|---|---|
+| **1 (Highest)** | Explicit Project Standards / Architectural Contracts | Written layering, naming, security, and testing red lines — all new and modified code must comply |
+| **2** | Actual Framework / Runtime Constraints | Verified against dependency version source code or official docs; if an **explicit standard conflicts with actual framework constraints**, trigger the blocking invariant to sync with the user and update the standard |
+| **3** | Compliant Existing Style Patterns | Align with existing code organization, naming, and error-handling conventions **only when they do not violate Priorities 1 and 2**; non-compliant legacy code is a **broken window** — log it as debt rather than copying it |
+
+### 2. Read Static Truth Documentation
 - **`full` mode**: Read `06-standards/`, `03-architecture/`, relevant `04-feature-design/` docs, and `05-database/schema-snapshot.md`.
 - **`lite` mode**: Read `01-project-overview.md`, `02-architecture-and-design.md`, and `03-standards.md`.
 - **`external` mode**: Read existing repo `README.md`, `AGENTS.md`/`CLAUDE.md`, and `docs/`.
 - If no project-specific coding standards exist, use `assets/templates/full/06-standards/coding-standards.md` from this skill as the baseline.
+- Review the `.godkey.json` gate summary (`qualityGates` and `scopeLimits`) printed by `godkey_gate.py audit` so quality and scope guardrails are known before coding begins.
 
-### 2. Check Active Change Context
+### 3. Check Active Change Context
 - If `godkey_gate.py audit` lists a related active package under `02-active/`, **read its `01-plan.md` and `02-progress.md` first** and continue inside that package — never open a duplicate package.
 
-### 3. Verify Tech Stack & Exact Framework Constraints (Anti-Hallucination)
+### 4. Verify Tech Stack & Exact Framework Constraints (Anti-Hallucination)
 1. Inspect dependency manifests (`pyproject.toml`, `package.json`, `go.mod`, `pom.xml`, etc.) and list key frameworks with exact versions.
 2. Verify critical runtime constraints (concurrency safety, session/connection lifecycle, transaction propagation, serialization):
    - Source available locally -> inspect source directly;
    - Otherwise -> check official documentation for that exact version.
 3. **Never guess framework behavior from training memory**; block and ask the user if unverifiable.
 
-**Output**: Concrete, checkable **standards constraint list + framework constraint list** (never vague platitudes like "watch layering").
+**Output**: Concrete, checkable **standards constraint list + framework constraint list + gate config summary** (never vague platitudes like "watch layering").
 
 ---
 
 ## Pass 1: Codebase Boundary Recon (Gate 1 — Read-Only Source)
 
-**Goal**: Read complete code relationships with Pass 0 blueprints in mind so the plan reflects reality rather than guesswork. **Read-only — do not edit code here.**
+**Goal**: Read complete code relationships with Pass 0 blueprints and the authority hierarchy in mind so the plan reflects reality rather than guesswork. **Read-only — do not edit code here.**
 
 ### Four Mandatory Traces
 1. **Trace downward**: From entrypoints down the call chain to persistence or framework boundaries.
 2. **Trace inheritance upward**: For any subclass/implementation touched, read the full base class / interface contracts.
 3. **Trace callers upward**: Find every caller up to top-level entrypoints (HTTP routes, CLI commands, scheduled jobs, event handlers).
-4. **Scan horizontally for patterns**: Inspect sibling modules to align with existing naming, layout, error handling, and test structure.
+4. **Scan horizontally for patterns and verify compliance**: Inspect sibling modules to identify existing naming, layout, error handling, and test patterns; **audit every candidate against the Pass 0 authority hierarchy**, explicitly tagging non-compliant legacy implementations as **broken-window warnings** rather than pattern references.
 
 ### Output: Four-Part File Inventory (Mandatory — No Inventory = Incomplete Read)
 
@@ -56,32 +72,37 @@ Applies to: new features, bug fixes, refactors, module additions, and architectu
 ### Indirectly Affected (Downstream Dependencies / Base Classes / Interfaces)
 - `path/base_x.ext` — role: base/interface, constraint: ...
 
-### Pattern Reference & Excluded
-- `path/similar.ext` — pattern reference for style/structure alignment
+### Compliant Pattern References / Broken-Window Warnings / Excluded
+- `path/similar.ext` — compliant pattern reference: verified compliant with project standards for same-layer alignment
+- `path/legacy_bad.ext` — broken-window warning: contains cross-layer SQL / bare magic values; DO NOT copy (log as open debt in progress log)
 - `path/other.ext` — excluded: sibling file handling a different domain object
 ```
 
 ### Scope Classification (Decide Only After Tracing Root Cause!)
 
+Based on the real recon above and `.godkey.json` `scopeLimits`:
 - **Hotfix Path** (must satisfy **all 4** criteria):
-  1. Modifies at most 1 business source file (excluding test files);
-  2. Localized, clear root cause (e.g., missing null guard, boundary condition typo);
-  3. No changes to public API contracts, DB schema, dependencies, deployment config, or architectural layers;
+  1. Modified business source files do not exceed `scopeLimits.hotfixMaxFiles` (default **1**, excluding test files);
+  2. Localized, clear root cause (e.g., missing null guard, boundary condition fix, config typo fix);
+  3. No changes to public API contracts, DB schema, dependencies, architectural layers, or **deployment config / env vars**;
   4. Not part of an ongoing multi-iteration package in `02-active/`.
   -> Skip Pass 2 package creation, proceed to Pass 3, and finish via `hotfix-log.md`.
-- **Standard Feature Package Path**: Fails any criterion above -> must execute Pass 2.
+- **Standard Feature Package Path**: Fails any criterion above (cross-file edits, new feature, refactor, architecture/DB/API/deployment change) -> must execute Pass 2.
 
 ---
 
-## Pass 2: Plan & Layering On Disk (Gate 2)
+## Pass 2: Single-Package Rhythm, Plan & Layering On Disk (Gate 2)
 
-**Goal**: Lock the plan, layering, and operational changes on disk. **No business code edits are allowed until the plan is written.**
+**Goal**: Lock the single-package scope, design, layering, split quality, and operational changes on disk. **No business code edits are allowed until the plan is written.**
 
-### 1. Create or Reuse Package (`full` / `lite` mode)
+### 1. Single-Package Rhythm & Package Creation (`full` / `lite` mode)
+- **Single-package rhythm rule**: **One independently verifiable requirement = one feature package.**
+  - Avoid stuffing loosely related requirements into an oversized mega-pipeline (if estimated changes touch more than a configured `scopeLimits.maxModulesPerPackage` — or more than 5 modules by default when unconfigured — or approach configured `scopeLimits.warnFiles` / `blockFiles`, confirm with the user to split into sequential independently verifiable feature packages);
+  - Never fragment one cohesive requirement into interdependent per-worker sub-packages.
 - Needs user sign-off before coding: `python <skill-path>/scripts/godkey_gate.py new <feature-name> --state draft --project-root <root>`
 - Requirements already clear: `python <skill-path>/scripts/godkey_gate.py new <feature-name> --state active --project-root <root>`
-- Continuing an active package: update existing `01-plan.md` and `02-progress.md`.
-- `external` mode: present the complete plan and layered change table in chat before editing.
+- Continuing an active package in `02-active/`: update existing `01-plan.md` and `02-progress.md`.
+- `external` mode: present the complete plan and layered change table in chat and confirm before editing.
 
 ### 2. Layering Decision Tree & Cross-Layer Pollution Check
 
@@ -106,56 +127,74 @@ What does this code do?
 | Layer skipping | Interface calls data layer directly | Route through business layer |
 | Inline heavy compute | Business/data layer embeds complex calculation | Extract to capability layer |
 
-### 3. Write Plan to Disk
-Complete `01-plan.md` (objectives, blueprint alignment, recon summary, layered change table, impact & ops changes, testing focus) and record the Pre-Change Behavior Snapshot in `02-progress.md`.
+### 3. Dependency Convergence & Testability Check (Anti-Goodhart Design Gate)
+Verify two conditions before finalizing the plan:
+1. **Dependency-convergent true split**: When splitting a large module/file, confirm each new subunit has **cohesive responsibility, genuinely fewer external dependencies, and independent constructability/comprehension**. Slicing the same tightly coupled state and dependencies across multiple files via language syntax (e.g., mixins, partial extensions, stateless forwarding shells) purely to lower line counts is a **fake split** and is forbidden.
+2. **Testability as a design signal**: Confirm every new/refactored unit can be unit-tested via **normal public construction and minimal real collaborators**. If testing requires bypassing constructors, suppressing type/lint checks, or hand-rolling in-memory fakes for underlying storage/frameworks, redesign right here in Pass 2 using one of two paths: ① extract a pure business logic unit; ② promote verification to the real integration test layer.
+
+### 4. Multi-Agent Dispatch Boundary Contract (Fill Only for Parallel Multi-Agent Execution)
+When the coordinator splits Pass 3 implementation across parallel workers, declare the dispatch contract explicitly in `01-plan.md`:
+- **Slice by durable domain/module boundaries**: Each worker owns a clear, non-overlapping list of durable file paths, responsibilities, and interface contracts;
+- **No temporary / process-named files**: Never create temporary or process-named code/test files named after batches, waves, ticket IDs, or packages just to avoid parallel write conflicts;
+- **Serialize shared files**: Whenever two streams must touch the same existing file (e.g., shared router registry, shared config entrypoint), serialize and merge or have the coordinator consolidate it;
+- **Mandatory self-read of standards**: List exact paths to the project's core coding and testing standards in the dispatch brief and require every worker to read them directly before editing.
+
+### 5. Write Plan to Disk
+Complete `01-plan.md` (objectives, blueprint alignment, recon summary, layered change table, dependency convergence & testability check, impact & ops changes, testing focus, and optional dispatch boundaries) and record the Pre-Change Behavior Snapshot in `02-progress.md`.
 If created in `01-draft/`, wait for user approval and run `python <skill-path>/scripts/godkey_gate.py move <feature-name> active --project-root <root>` before Pass 3.
 
 ---
 
-## Pass 3: Disciplined Implementation & Cleanup (Gate 3)
+## Pass 3: Disciplined Implementation, True Splits & Cleanup (Gate 3)
 
-**Goal**: Execute strictly to plan, leave zero trash, keep operational assets contained.
+**Goal**: Execute strictly to plan and authority hierarchy, keep code and diffs clean, and contain all dynamic operational assets.
 
-1. **Respect planned boundaries**: Edit only files listed in the Pass 2 change table; if scope must expand, update `01-plan.md` and notify the user first.
-2. **Match existing patterns**: Follow the style and conventions identified in Pass 1.
-3. **Cleanup discipline**: Delete obsolete fields, methods, imports, compatibility bridges, and tombstone comments immediately — zero "just in case" fallbacks.
-4. **No drive-by refactors**: Log unrelated debt in `02-progress.md` under Open Items for a separate task.
-5. **Store dynamic operational assets in `ops/`**:
+1. **Respect planned boundaries**: Edit only files listed in the Pass 2 change table; if scope must expand, update `01-plan.md` and notify the user first (in multi-agent workflows, report to the coordinator — never edit outside assigned paths).
+2. **Follow authority hierarchy & compliant patterns**: Align only with **compliant pattern references** verified in Pass 1; when encountering legacy broken windows, write new code per explicit project standards — never copy broken windows.
+3. **Minimal localized edit hygiene**: Make minimal, surgical edits to existing files; never rewrite entire existing files unnecessarily or mix in unrelated formatting churn (which pollutes `git diff` and impairs blind review).
+4. **Dependency-convergent true splits & durable module placement**: Name and place new files by durable domain/module boundaries with cohesive responsibilities and converged dependencies; never fake-split or create temporary/process-named code or test files per task/batch/wave/ticket.
+5. **One-way Production -> Test dependency**: Never plant null-checks, type probes, `if TESTING` switches, or relaxed validation branches in production code to accommodate test doubles.
+6. **Cleanup discipline**: Delete obsolete fields, methods, imports, compatibility bridges, and tombstone comments immediately — zero "just in case" fallbacks.
+7. **No drive-by refactors**: Log unrelated legacy hazards or broken-window debt in `02-progress.md` under Open Items & Residual Risks; do not mix them into this round.
+8. **Store dynamic operational assets in `ops/`**:
    - Place migration SQL, one-off backfill/repair scripts, new env var notes, and rollout steps inside the package's `ops/` folder (`ops/01_alter_xxx.sql`, `ops/backfill.py`, `ops/deploy-notes.md`);
    - Never dump incremental migration SQL or temporary scripts into static `05-database/` or business source directories.
-6. **Keep `02-progress.md` current**: Record completed work, key decisions, and pitfalls so future sessions resume effortlessly.
+9. **Keep `02-progress.md` current**: Record completed work, multi-agent collection status (if applicable), key decisions, and pitfalls so future sessions resume effortlessly.
 
 ---
 
-## Pass 4: Self-Check, Review & Testing (Gate 4)
+## Pass 4: Orthogonal Dual-Lens Review & Anti-Goodhart Testing (Gate 4)
 
-**Goal**: Catch defects with reviewer rigor and verify real chains before delivery.
+**Goal**: Break implementer confirmation bias using orthogonal dual-lens review plus real-chain, observable-behavior testing before delivery.
 
-1. **Standards Self-Check Loop**:
-   - Re-read project coding standards and check every modified file across the 5 dimensions + Pass 3 pattern spread defined in [Code Review](code-review.md);
-   - Output concrete per-dimension findings (never rubber-stamp "looks good");
-   - Fix violations -> re-check until zero remain (max 3 rounds; escalate if exceeded);
-   - Write conclusions to `04-review.md`.
-2. **Testing**:
-   - Follow [Testing Workflow](testing-workflow.md) (write plan & report in `03-test.md` for feature packages; record reproduction & regression verification in `hotfix-log.md` for hotfixes).
+1. **Orthogonal Dual-Lens Review Loop** (see [Code Review](code-review.md)):
+   - **Lens A · Implementation Correctness & Contract Review (Context-Aware)**: Check business rules, state machines, boundary conditions, external contracts, and security/permission boundaries against `01-plan.md` and static blueprints;
+   - **Lens B · Context-Free Blind Diff Hygiene Review (Detached from Implementation Context)**: Inspect strictly from real `git diff`, the complete list of added/modified files (including test files), and project standards — without author rationalizations or pre-biased checklists (**prefer an independent blind-review agent in multi-agent workflows**); verify architectural compliance & dependency convergence, code quality & localized edit hygiene, performance/concurrency & framework constraints, test purity & anti-cheating, and frontend specifics (if applicable);
+   - **Pattern spread & fix loop**: Sweep sibling files for every discovered defect pattern (separating current-round must-fix defects from legacy debt to log); cite concrete evidence for every item; fix current-round violations -> re-verify until zero remain (max 3 rounds; stop and report to the user if exceeded);
+   - Write conclusions in the standard structure to `04-review.md`.
+2. **Anti-Goodhart Testing**:
+   - Follow [Testing Workflow](testing-workflow.md) to verify real chains and observable business behavior (for feature packages / cross-file edits, document the test plan, execution report, `qualityGates` results, and test hygiene self-check in `03-test.md`; for hotfixes, run at least reproduction and regression verification).
 
 ---
 
-## Pass 5: Static Truth Sync & Deterministic Gate Verification (Gate 5 — Hard Gate)
+## Pass 5: Static Truth Sync + Unified Quality & Scope Gate (Gate 5 — Hard Gate)
 
-**Goal**: Keep static truth docs perpetually synchronized and eliminate verbal hand-waving.
+**Goal**: Let the deterministic CLI verify **static truth sync + `scopeLimits` guardrails + `qualityGates` quality checks** in one shot — all three must pass to `PASS`, eliminating verbal rubber-stamping.
 
 ### 1. Synchronize Affected Static Truth Snapshots
 - Feature/API/business rules changed -> update `04-feature-design/` (`lite`: `02-architecture-and-design.md`)
 - Layers/module boundaries/stack changed -> update `03-architecture/` (`lite`: `02-architecture-and-design.md`)
-- Schema changed or `ops/` contains `.sql` -> update `05-database/schema-snapshot.md` & `init_tables.sql` (`lite`: `02-architecture-and-design.md`)
+- Schema changed or `ops/` contains DDL `.sql` -> update `05-database/schema-snapshot.md` & `init_tables.sql` (`lite`: `02-architecture-and-design.md`)
 - Env vars / deployment changed -> update `07-deployment/` (`lite`: `01-project-overview.md`)
 - `external` mode -> update affected existing repo `README.md` / `docs/`
 
-> If a change genuinely does not affect a static doc category (e.g., pure internal refactor), add an auditable waiver on its own line in `02-progress.md`:
+> If a change genuinely does not affect a static doc category (e.g., pure internal cleanup), add an auditable waiver on its own line in `02-progress.md`:
 > `<!-- doc-sync-waiver: featureDocs|archDocs|dbDocs|opsDocs | concrete reason (min 12 chars) -->`
+> **Note**: Waivers apply **only to static doc sync and doc artifacts**. Configured **`qualityGates` and `scopeLimits` blocking thresholds in `.godkey.json` can never be waived and have no CLI bypass flags**.
 
 ### 2. Run the Deterministic Gate CLI & Show Actual `PASS` Output
+
+The commands below **uniformly execute static sync + `scopeLimits` guardrails + `qualityGates` quality checks** per `.godkey.json` (pure doc edits automatically skip `qualityGates` in `commit`/`strict`/`hotfix`; feature `archive` always runs them; standalone `review` packages skip them):
 
 - **Mid-iteration checkpoint (feature spans more sessions)**:
   ```bash
@@ -165,7 +204,7 @@ If created in `01-draft/`, wait for user approval and run `python <skill-path>/s
   ```bash
   python <skill-path>/scripts/godkey_gate.py archive <pkg> --project-root <root>
   ```
-- **Hotfix complete (enforces single-file scope + hotfix log)**:
+- **Hotfix complete (enforces business files ≤ `hotfixMaxFiles` + hotfix log + matching quality gates)**:
   ```bash
   python <skill-path>/scripts/godkey_gate.py hotfix --title "..." --symptom "..." --root-cause "..." --files "..." --verify "..." --project-root <root>
   python <skill-path>/scripts/godkey_gate.py check-sync --mode hotfix --project-root <root>
@@ -179,7 +218,7 @@ If created in `01-draft/`, wait for user approval and run `python <skill-path>/s
   python <skill-path>/scripts/godkey_gate.py move <pkg> paused --reason "<why paused>" --project-root <root>
   ```
 
-Task completion is permitted **only** after showing the real `PASS` output from `godkey_gate.py`.
+Task completion is permitted **only** after the CLI outputs **`PASS`** (with zero `scopeLimits` blocks and all required `qualityGates` passing) and you show the real output to the user.
 
 ---
 
@@ -188,3 +227,4 @@ Task completion is permitted **only** after showing the real `PASS` output from 
 1. **Understand the existing design first**: Know why it was built that way and map every downstream dependent before editing.
 2. **Clean cut, no transition shims**: Do not leave dual-track legacy compatibility paths inside a refactor package.
 3. **Sync architecture docs before archiving**: Update static architecture snapshots whenever module boundaries or dependency directions change.
+4. **Dependency convergence verification (Anti-Fake-Split)**: Upon completion, verify every newly split module/subunit has cohesive responsibility, genuinely reduced external dependencies, and independent public construction/testing — never pass off syntax-only file slicing to hit line-count targets.

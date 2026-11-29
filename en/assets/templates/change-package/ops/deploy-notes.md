@@ -6,7 +6,7 @@
 > - New environment variables, rollout order, and rollback instructions for this release
 >
 > **Tip**: If this feature introduces no new env vars, scripts, or special rollout steps, leave this file untouched so it does not trigger the `opsDocs` gate.
-> When archiving, update the static database schema snapshot and static environment docs; this `ops/` folder stays archived with the feature package as an audit trail.
+> When archiving, update the static database schema snapshot and static environment docs (`05-database/`, `07-deployment/` in full mode, or `01-project-overview.md`, `02-architecture-and-design.md` in lite mode); this `ops/` folder stays archived with the feature package as an audit trail without polluting static directories.
 
 ## 1. Pre-Release & Rollout Order
 
