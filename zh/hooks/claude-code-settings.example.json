@@ -1,11 +1,43 @@
 {
   "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$HOME/.claude/skills/godkey-skill/scripts/godkey_gate.py\" guard --harness claude-code --event compact-recovery"
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$HOME/.claude/skills/godkey-skill/scripts/godkey_gate.py\" guard --harness claude-code --event subagent-start"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"$HOME/.claude/skills/godkey-skill/scripts/godkey_gate.py\" guard --harness claude-code --event pre-tool"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'SCRIPT=\"${GODKEY_GATE_SCRIPT:-$HOME/.claude/skills/godkey-skill/scripts/godkey_gate.py}\"; [ -f \"$SCRIPT\" ] || exit 0; if python3 -c \"import sys\" </dev/null >/dev/null 2>&1; then PY=\"python3\"; elif python -c \"import sys; sys.exit(sys.version_info[0]<3)\" </dev/null >/dev/null 2>&1; then PY=\"python\"; elif py -3 -c \"import sys\" </dev/null >/dev/null 2>&1; then PY=\"py -3\"; else exit 0; fi; $PY -c \"import json,sys; s=sys.stdin.read().strip(); d=json.loads(s) if s.startswith(\\\"{\\\") else {}; sys.exit(1 if isinstance(d,dict) and d.get(\\\"stop_hook_active\\\") else 0)\" 2>/dev/null || exit 0; $PY \"$SCRIPT\" check-sync --mode commit --project-root . 1>&2 || exit 2'"
+            "command": "python \"$HOME/.claude/skills/godkey-skill/scripts/godkey_gate.py\" guard --harness claude-code --event stop"
           }
         ]
       }

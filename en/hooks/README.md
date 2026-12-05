@@ -29,69 +29,38 @@ When collaborating across machines with different install paths, set `GODKEY_GAT
 
 ---
 
-## 2. Optional Enhancement: Harness-Native Hooks
+## 2. Engine-Level Hard Guards: Antigravity & Claude Code Native Hooks (Anti-Compaction-Amnesia + Subagent Compliance)
 
-If your harness supports session-stop hooks (such as Claude Code's `Stop` hook), invoke the same `godkey_gate.py` to prevent agents that edit files without committing from skipping progress logs, static doc sync, or quality gates:
+Beyond Git `pre-commit`, install **engine-level lifecycle guards** in one command via `godkey_gate.py install-harness-hooks` (all handlers delegate to `godkey_gate.py guard`, pure Python 3.8+ standard library, non-destructively merging into existing hook configs without overwriting your other custom hooks):
 
-- **Three mandatory pitfalls to avoid**:
-  1. **Redirect output to `stderr` (`1>&2`)**: Claude Code's `Stop` hook feeds `stderr` back to the model for repair only when exiting with code **`2`**; without merging `stdout` into `stderr`, the model cannot see diagnostic failure details;
-  2. **Check `stop_hook_active` in stdin JSON to prevent infinite loops**: When a gate blocks stopping once (e.g., due to an external environment blocker), Claude Code passes `"stop_hook_active": true` in stdin JSON on the retry; the hook must detect this flag and `exit 0` immediately to avoid an infinite block loop;
-  3. **Pass `--doc-root` in multi-module repos**: When a repo contains multiple `*_doc/` directories or a custom docs root, explicitly append `--doc-root <docs-dir>` (e.g., `--doc-root backend_doc`) at the end of the command.
+```bash
+# Install both Antigravity (.agents/hooks.json) and Claude Code (.claude/settings.json)
+python <godkey-skill-path>/scripts/godkey_gate.py install-harness-hooks --harness all --project-root .
 
-- **Cross-Platform Default (Linux / macOS / Windows Git Bash)**: On Windows, Claude Code runs hooks in Git Bash by default, so you can **reuse [claude-code-settings.example.json](claude-code-settings.example.json) directly** (uses `$HOME` instead of unexpanded `~` inside double quotes, auto-probes `python3` / `python` / `py -3`, exits `0` gracefully if none is available, and includes both the `stop_hook_active` guard and `1>&2` redirect; append `--doc-root <dir>` after `--project-root .` in multi-module repos).
-- **Native PowerShell / Non-Bash Windows Hosts (compatible with both built-in `powershell` 5.1 and cross-platform `pwsh` 7+)**: Avoid cramming `$var`-heavy logic into a double-quoted one-liner where outer shell quoting can corrupt variable expansion; save it as a standalone script (e.g., `.claude/hooks/godkey-stop.ps1`) and invoke it via `-File` (`powershell -NoProfile -ExecutionPolicy Bypass -File ".claude/hooks/godkey-stop.ps1"` or `pwsh -NoProfile -File ".claude/hooks/godkey-stop.ps1"`):
-  ```powershell
-  # .claude/hooks/godkey-stop.ps1
-  [Console]::OutputEncoding = [Text.Encoding]::UTF8
-  $OutputEncoding = [Text.Encoding]::UTF8
+# Install a single harness; pass --portable to emit team-portable paths (requires `python` in `PATH`; generates repo-relative paths or cross-platform home runners; --script-path accepts `~/`, `$HOME/`, `${HOME}/`, `%USERPROFILE%/`, or repo-relative paths)
+python <godkey-skill-path>/scripts/godkey_gate.py install-harness-hooks --harness antigravity --project-root . --portable
+python <godkey-skill-path>/scripts/godkey_gate.py install-harness-hooks --harness claude-code --project-root . --portable
 
-  # 1. Check stop_hook_active in stdin JSON to prevent infinite block loops
-  if ([Console]::IsInputRedirected) {
-      $raw = [Console]::In.ReadToEnd()
-      if ($raw) {
-          try {
-              $payload = $raw | ConvertFrom-Json
-              if ($payload.stop_hook_active) { exit 0 }
-          } catch {}
-      }
-  }
+# Bind to a specific docs directory in multi-module repos
+python <godkey-skill-path>/scripts/godkey_gate.py install-harness-hooks --harness all --project-root . --doc-root backend_doc
+```
 
-  # 2. Locate godkey_gate.py (exit 0 gracefully if missing)
-  $script = if ($env:GODKEY_GATE_SCRIPT) {
-      $env:GODKEY_GATE_SCRIPT
-  } else {
-      Join-Path $HOME '.claude\skills\godkey-skill\scripts\godkey_gate.py'
-  }
-  if (-not (Test-Path -LiteralPath $script)) { exit 0 }
+### Four Failure Modes Blocked Mechanically (Active Only in `.godkey.json` Projects; Zero Friction on Reads & Doc Edits)
 
-  # 3. Probe a working Python 3 interpreter (avoids Windows Store stubs; exit 0 gracefully if none found)
-  $pyExe = $null
-  $pyArgs = @()
-  foreach ($cand in @(
-      @{ Cmd = 'python3'; Args = @() },
-      @{ Cmd = 'python';  Args = @() },
-      @{ Cmd = 'py';      Args = @('-3') }
-  )) {
-      if (Get-Command $cand.Cmd -ErrorAction SilentlyContinue) {
-          $probeArgs = $cand.Args
-          & $cand.Cmd @probeArgs -c "import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)" *> $null
-          if ($LASTEXITCODE -eq 0) {
-              $pyExe = $cand.Cmd
-              $pyArgs = $cand.Args
-              break
-          }
-      }
-  }
-  if (-not $pyExe) { exit 0 }
+| Failure Mode | Antigravity ([antigravity-hooks.example.json](antigravity-hooks.example.json)) | Claude Code ([claude-code-settings.example.json](claude-code-settings.example.json)) | Mechanical Guarantee |
+|---|---|---|---|
+| **Post-compaction amnesia (forgetting Skill)** | `PreInvocation` scans `transcript.jsonl` for `CHECKPOINT` boundaries and injects recovery mandate + active package paths via `injectSteps` | `SessionStart` (`matcher: "compact"`) prints recovery mandate directly into the post-compact session | Rules & active package context are forcibly restored right after compaction (once per checkpoint — zero spam) |
+| **Editing source without reading/re-reading Skill** | `PreToolUse` (`edit_file\|write_file\|write_to_file\|replace_file_content\|multi_replace_file_content`) checks whether `SKILL.md` and project standards were read in the current window (or post-`CHECKPOINT`; Workers must read both when standards exist), otherwise returns `decision: "deny"`; repo, global, worktree & external protected guard/gate files (`.agents/hooks.json`, `.gemini/**/hooks.json`, `.git/hooks/*`, custom `core.hooksPath`, `.git/config`, worktree `.git` pointer, `.godkey.json`, external `godkey-skill/scripts/*`) are denied for subagents and require `force_ask` confirmation for the Lead | `PreToolUse` (`Edit\|Write\|MultiEdit\|NotebookEdit\|Agent\|Task`) inspects the subagent's own transcript (`agent_transcript_path` / `subagents/agent-<id>.jsonl` / sibling `agent-<id>.jsonl`, failing closed if not yet created and never reusing parent reads), exiting `2` + `stderr` when unread; also blocks read-only subagents from spawning writable subagents via `Agent`/`Task`; repo, global, worktree & external protected configs/scripts similarly deny subagents and require `ask` confirmation | Mechanically blocks file-editing tools from modifying source or silently disabling guards (pure shell redirections are covered at commit time by Git `pre-commit`; if no edit tool or Worker ran in the turn, `Stop` stays quiet so read-only Q&A turns are never interrupted) |
+| **Subagents ignoring Skill & standards** | `PreToolUse` (`invoke_subagent`) uses `overwrite.Prompt` to prepend exact `SKILL.md`, standards paths, and role invariants (skips `browser`/`image-generator`; isolates blind reviewers from plans & compaction package paths; strips spoofed role headers; unconditionally blocks read-only roles from editing any file) | `SubagentStart` injects mandatory `additionalContext` (neutral protocol for `general-purpose` to avoid leaking plans to blind reviewers; `Explore`/`Plan` classified as read-only explorer); `PreToolUse` combines `agent_id`/`agent_type` with the first dispatch brief in the subagent's transcript to detect read-only `general-purpose` reviewers (custom read-only agent types such as `blind-reviewer` lock immediately even before a transcript exists) | Even if the Lead omits Skill details, the engine welds standards & red lines onto line 1 of the subagent brief |
+| **Lead editing source in Orchestration Mode / premature stop** | When active `01-plan.md` declares `<!-- godkey-execution-mode: orchestrator -->` on its own line, `PreToolUse` blocks Lead edits outside `godkey-lead-owned`; `Stop` runs `check-sync --mode commit` only when the working tree has uncommitted changes and this window wrote files or dispatched a coding Worker (respects `fullyIdle` for async workers and `continuationActive` loop guard; never falls back to `HEAD~1..HEAD`) | Same `PreToolUse` guardrail; `Stop` checks `stop_hook_active`, uncommitted working-tree changes, and session writes before running `check-sync --mode commit` (`exit 2` on fail) | Lead stays lightweight, async workers are not interrupted early, and read-only Q&A turns are never falsely blocked by historical commits |
 
-  # 4. Run gate check (for multi-module repos, append '--doc-root', '<docs-dir>' to $gateArgs)
-  $gateArgs = @($script, 'check-sync', '--mode', 'commit', '--project-root', '.')
-  $out = & $pyExe @pyArgs @gateArgs 2>&1
-  if ($LASTEXITCODE -ne 0) {
-      [Console]::Error.WriteLine(($out -join [Environment]::NewLine))
-      exit 2
-  }
-  ```
-- **Scope note**: A `Stop` hook inspects the working tree at the end of every session; if you leave dirty uncommitted code around while running pure Q&A chats, stash/clean the working tree or prefer the Git `pre-commit` hook.
-- **Multi-agent workflows**: The **coordinator** runs `godkey_gate.py check-sync` / `archive` once after merging all worker outputs and completing the orthogonal dual-lens final review (workers edit only within their assigned durable modules and run fast targeted checks locally — never running `archive` prematurely on unmerged partial states).
-- **Other harnesses (Antigravity / Codex / OpenCode / Cursor)**: Rely directly on Gate 5 — before claiming completion, the coordinator must actually run `godkey_gate.py check-sync` or `godkey_gate.py archive` and paste the complete `PASS` output to the user.
+> **Per-project switches & role-detection boundary**: Fine-tune `requireSkillRead`, `injectSubagentProtocol`, `enforceCompactionRecovery`, and `blockLeadSourceEdits` inside `.godkey.json`'s `guard` object; see [Docs & Changes](../references/docs-and-changes.md). Note: under Antigravity, subagents receive their `[GODKEY-SUBAGENT-ROLE: ...]` badge from `injectSubagentProtocol`, so keep `injectSubagentProtocol: true` whenever `orchestrator` mode or `blockLeadSourceEdits: true` is active; prefer explicit `TypeName` or standard `Role: ...` / `角色：...` opening lines over ambiguous free-form titles.
+> **Platform & timeout notes**:
+> - `--portable` invokes `python` directly and assumes `python` is in `PATH` pointing to Python 3.8+ (Claude Code repo-relative paths automatically anchor to `"${CLAUDE_PROJECT_DIR:-.}/..."` so subdirectory launches stay valid);
+> - On Windows, Claude Code runs hooks through Git Bash; `install-harness-hooks --harness claude-code` automatically emits quoted forward-slash paths for Git Bash compatibility (keep `$HOME` and forward slashes when editing `claude-code-settings.example.json` manually);
+> - The `Stop` hook defaults to a `60s` timeout — keep fast checks in `commit` mode and heavy full test suites in `archive`/`strict` modes.
+> **Trade-off note**: Once installed on a `.godkey.json` project, even ad-hoc quick edits to source files are gated once (set `"enabled": false` on `"godkey-guard"` in `.agents/hooks.json` or adjust `.godkey.json` `guard` if you ever want to temporarily bypass).
+
+### Additional Notes
+- **Multi-agent workflows**: The **Lead / Orchestrator** runs `godkey_gate.py check-sync` / `archive` after merging all Worker outputs and completing frozen-code stateless dual-lens final review; `guard --event stop` automatically recognizes subagents via `[GODKEY-SUBAGENT-ROLE: ...]` (Antigravity) or `agent_id`/`agent_type` (Claude Code, including `general-purpose`) so workers return cleanly without failing on partial unmerged state, while Leads that dispatched coding workers remain gated on `Stop`.
+- **Other harnesses (Codex / OpenCode / Cursor)**: Combine the portable Git `pre-commit` hook, always-on `AGENTS.md`/`GEMINI.md` anchor rules, and Gate 5 (`godkey_gate.py check-sync` / `archive` `PASS` output).

@@ -29,7 +29,7 @@ Applies to: cold-start initialization, selecting among the four operating modes,
 - Keep full anti-hallucination engineering discipline (verify framework versions, full codebase recon, layering, cleanup, pattern-spread review, real-chain tests) and sync existing repo docs.
 
 ### Upgrading from `lite` to `full`
-When a small project outgrows `lite`: split `01~03` into `01~08` directories, rename `04-changes/` to `09-changes/`, and **upgrade `.godkey.json` based on `assets/templates/full/.godkey.json` (updating `profile`, `changesDir`, and `staticSyncRules`) while preserving and merging any project-customized `qualityGates`, `scopeLimits`, and `codePathHints`**. Existing archived packages stay intact.
+When a small project outgrows `lite`: split `01~03` into `01~08` directories, rename `04-changes/` to `09-changes/`, and **upgrade `.godkey.json` based on `assets/templates/full/.godkey.json` (updating `profile`, `changesDir`, and `staticSyncRules`) while preserving and merging any project-customized `qualityGates`, `scopeLimits`, `orchestration`, `guard`, and `codePathHints`**. Existing archived packages stay intact.
 
 ---
 
@@ -55,10 +55,10 @@ A real feature often spans multiple sessions and produces plans, progress logs, 
 ```
 
 - **Single cross-session resume point**: At the start of any follow-up session, read `02-active/<pkg>/01-plan.md` and `02-progress.md` to restore full context immediately.
-- **Single-package rhythm & multi-agent boundaries**:
+- **Single-package rhythm & orchestration boundaries (see [Orchestration Mode](orchestration-mode.md))**:
   - **One independently verifiable requirement = one feature package**: Avoid bundling loosely related requirements into an oversized mega-pipeline, and never fragment into per-worker sub-packages that cannot be verified independently;
-  - **Coordinator owns package lifecycle**: When multiple agents collaborate on one requirement, the coordinator exclusively creates the package, slices work in `01-plan.md` along **durable domain/module boundaries**, aggregates `02-progress.md`, executes dual-lens final review, and runs `move`/`archive`;
-  - **Worker permission boundaries**: Workers granted write permission for code or tests must self-read the project's core coding and testing standards before editing, never run `godkey_gate.py new` / `move` / `archive`, and never create temporary/process-named code or test files to avoid write conflicts.
+  - **User is the true owner; Lead owns package lifecycle**: In Orchestration Mode, the Lead / Orchestrator exclusively creates the package, writes `<!-- godkey-execution-mode: orchestrator -->` in `01-plan.md`, slices work along **durable domain/module boundaries** (declaring any shared merge entrypoints via `<!-- godkey-lead-owned: path -->`), aggregates `02-progress.md`, leads frozen-code stateless dual-lens final review, and runs `move`/`archive`;
+  - **Worker permission boundaries**: Workers granted write permission for code or tests must self-read `SKILL.md` and the project's core coding/testing standards before editing, never stuff sample-fitted keyword/regex patches, never run `godkey_gate.py new` / `move` / `archive`, and never create temporary/process-named code or test files to avoid write conflicts.
 - **What happens to `ops/` at archive**: Sync final schema into the static DB snapshot and permanent env vars into static deployment docs; keep migration SQL and one-off scripts archived inside `99-archive/<pkg>/ops/` as an audit trail.
 - **Local-only dynamic layer (`.gitignore` compatible)**: If a project keeps `09-changes/` (or `04-changes/`) local via `.gitignore` and commits only static truth docs, `godkey_gate.py` automatically detects gitignored untracked dynamic paths and verifies active progress, `hotfix-log.md`, package artifacts, and package waivers directly on local disk (pass `--package <pkg>` explicitly when reading package waivers).
 
@@ -111,7 +111,7 @@ python <skill-path>/scripts/godkey_gate.py check-sync --mode hotfix --project-ro
 
 ## 5. `.godkey.json` Unified Gate Protocol (Static Sync + Quality Gates + Scope Guardrails)
 
-`godkey_gate.py` uses `.godkey.json` as the single source of truth for gate configuration, prints a summary of configured **`qualityGates` and `scopeLimits`** during `audit`, and enforces **static doc sync + scope guardrails + quality gates** together in `check-sync` and `archive` — all three must be green to return `PASS`. All newly added config keys are optional and 100% backward-compatible with existing projects.
+`godkey_gate.py` uses `.godkey.json` as the single source of truth for gate configuration, prints a summary of configured **`qualityGates`, `scopeLimits`, `orchestration`, and `guard`** during `audit`, and enforces **static doc sync + scope guardrails + quality gates** together in `check-sync` and `archive` — all three must be green to return `PASS`. All newly added config keys are optional and 100% backward-compatible with existing projects.
 
 ### 1. Static Sync Triggers (`staticSyncRules` + `codePathHints`)
 
@@ -201,7 +201,39 @@ Prevents a single feature package from ballooning into an unreviewable mega-diff
 | `modes` | Default `["commit", "archive", "strict"]` | Gate modes where `warnFiles` / `blockFiles` / `maxModulesPerPackage` apply |
 | `includeTests` | Default `false` | Whether test files count toward file limits (defaults to business code files only so thorough testing is never penalized) |
 
-### 4. Auditable Static-Sync & Artifact Waivers (Docs Only — Never Valid for `qualityGates` / `scopeLimits`)
+### 4. Orchestration & Engine-Level Guard Configuration (`orchestration` & `guard`, Optional)
+
+Configures `auto` Orchestration Mode thresholds and `godkey_gate.py guard` lifecycle hook switches (all keys optional; sensible defaults apply automatically for 100% backward compatibility):
+
+```json
+{
+  "orchestration": {
+    "mode": "auto",
+    "autoTriggerFiles": 4,
+    "autoTriggerModules": 2,
+    "allowExplorerRecon": true
+  },
+  "guard": {
+    "requireSkillRead": true,
+    "injectSubagentProtocol": true,
+    "enforceCompactionRecovery": true,
+    "blockLeadSourceEdits": false
+  }
+}
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `orchestration.mode` | `"auto"` | `auto` (single-session for small edits; Orchestration Mode when thresholds or complex refactor rules trigger) / `single` / `orchestrator` |
+| `orchestration.autoTriggerFiles` | `4` | Estimated business file threshold triggering Orchestration Mode under `auto` |
+| `orchestration.autoTriggerModules` | `2` | Estimated module count threshold triggering Orchestration Mode under `auto` |
+| `orchestration.allowExplorerRecon` | `true` | Allow read-only `Explorer` for broad Pass 1 recon (Lead must still directly read direct-change files & core base contracts) |
+| `guard.requireSkillRead` | `true` | Block source edits before `SKILL.md` / project standards have been read in the current window (or post-compaction) |
+| `guard.injectSubagentProtocol` | `true` | Automatically inject standards paths & role invariants into subagents (isolates blind reviewers; keep `true` under Antigravity when Orchestration Mode or `blockLeadSourceEdits` is active so subagents retain their role badge) |
+| `guard.enforceCompactionRecovery` | `true` | Automatically re-inject GodKey recovery mandate + active package summary after `CHECKPOINT` / `compact` events |
+| `guard.blockLeadSourceEdits` | `false` | When `true`, unconditionally blocks Lead from directly editing business source; default `false` enforces Lead hands-off whenever an active package declares `<!-- godkey-execution-mode: orchestrator -->` (files listed in `<!-- godkey-lead-owned: path -->` excepted) |
+
+### 5. Auditable Static-Sync & Artifact Waivers (Docs Only — Never Valid for `qualityGates` / `scopeLimits`)
 If a change genuinely does not impact a static doc category (e.g., internal function rename or behavior-preserving performance tweak), add a concrete waiver on its own line in **the current package's `02-progress.md`** (minimum 12 chars with concrete technical/business rationale; vague excuses like "no doc update needed" are rejected, and non-package checks accept only waivers newly added in the current diff so historical waivers never become permanent poison pills):
 
 ```markdown
@@ -216,9 +248,13 @@ The CLI prints every `WAIVED` item prominently for human review. Similarly, for 
 
 > Reminder: These waiver markers have **zero effect** on `qualityGates` or `scopeLimits` blocking thresholds.
 
-### 5. Cross-Harness Hook Enforcement
+### 6. Cross-Harness Hook & Engine Guard Enforcement
 - Install the portable Git `pre-commit` hook in any project (works for all harnesses and manual commits):
   ```bash
   python <skill-path>/scripts/godkey_gate.py install-hook --project-root <root>
   ```
-- Harness-specific native hook examples (including `pre-commit` + `qualityGates` per-mode combinations and multi-agent trigger advice) live in [hooks/README.md](../hooks/README.md).
+- Install Antigravity (`.agents/hooks.json`) and Claude Code (`.claude/settings.json`) engine-level guards in one command (prevents post-compaction amnesia, skipping `SKILL.md`, and subagents ignoring standards):
+  ```bash
+  python <skill-path>/scripts/godkey_gate.py install-harness-hooks --harness all --project-root <root>
+  ```
+- Harness-specific native hook details and examples live in [hooks/README.md](../hooks/README.md).

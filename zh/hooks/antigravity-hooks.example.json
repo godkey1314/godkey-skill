@@ -1,0 +1,30 @@
+{
+  "godkey-guard": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python \"<godkey-skill路径>/scripts/godkey_gate.py\" guard --harness antigravity --event pre-invocation",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"<godkey-skill路径>/scripts/godkey_gate.py\" guard --harness antigravity --event pre-tool",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python \"<godkey-skill路径>/scripts/godkey_gate.py\" guard --harness antigravity --event stop",
+        "timeout": 60
+      }
+    ]
+  }
+}

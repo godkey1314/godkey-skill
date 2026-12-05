@@ -9,9 +9,9 @@ Applies to: standalone code reviews, PR reviews, workspace diff audits, and [Dev
 ## Review Discipline
 
 1. **Load baseline standards & authority hierarchy first**: Open project coding standards and architecture docs to extract checkable clauses (defaulting to built-in `coding-standards.md` when uncustomized). Judge strictly by **`Explicit Project Standards / Architectural Contracts` > `Actual Framework / Runtime Constraints` > `Compliant Existing Style Patterns`** — never wave through a new broken window because "legacy code has always been written this way".
-2. **Orthogonal dual-lens (Anti-Confirmation-Bias)**: Complete both **context-aware correctness & contract review (Lens A)** and **context-free blind diff hygiene review (Lens B)** to prevent implementers from rationalizing structural rot, fake splits, or test cheating inside a single context.
+2. **Orthogonal dual-lens + stateless blind review (Anti-Confirmation-Bias & Anti-Priming)**: Complete both **context-aware correctness & contract review (Lens A)** and **context-free blind diff hygiene review (Lens B)** to prevent implementers from rationalizing structural rot, fake splits, sample-overfitting patches, or test cheating inside a single context. **Review strictly read-only under Code Freeze — never patch mid-review, spawn a brand-new stateless blind context after substantial fixes, and never prime an existing reviewer with "all green — verify these items" scorecards.**
 3. **Define exact scope**: List all files covered by this review (including added/modified business files, config files, and test files), modules, and baseline commits.
-4. **Evidence over platitudes**: Never say "looks fine overall / pass". Every finding must include `file:line`, violated rule, and concrete fix guidance.
+4. **Evidence over platitudes + anti-good-news ordering**: Never say "looks fine overall / pass". Every finding must include `file:line`, violated rule, and concrete fix guidance; report **residual defects, counterexamples, and uncovered blind spots FIRST, compliant highlights LAST** — never hide known own design defects as "future follow-ups" while declaring `0 P0/P1/P2`.
 5. **Sweep beyond the first hit**: Whenever a defect pattern surfaces, sweep the entire scope for sibling instances and explicitly separate current-round must-fix defects from legacy debt.
 
 ---
@@ -42,13 +42,14 @@ Check against `01-plan.md`, static feature blueprints, and system architecture d
 
 #### Lens B · Context-Free Blind Diff Hygiene Review (Detached from Implementation Context)
 
-> **Blind-Review Input Discipline**: This lens receives **ONLY** ① the real `git diff`, ② the full list and source of added/modified files (including test files), and ③ explicit project standards & architecture docs. **NEVER** feed implementation chat history, the author's verbal rationalizations ("why we compromised here"), or pre-biased nitpick checklists (in multi-agent workflows, prefer an independent blind-review agent that did not participate in implementation).
+> **Blind-Review Input & Stateless Discipline**: This lens receives **ONLY** ① the real `git diff`, ② the full list and source of added/modified files (including test files), and ③ explicit project standards & architecture docs. **NEVER** feed implementation chat history, author excuses ("why we compromised here"), or primed "all green — verify these 5 items" scorecards (in orchestration/multi-agent workflows, run by a physically read-only independent blind-review agent, spawning a **fresh stateless context** after major fixes).
 
 Inspect each of the 5 hygiene tracks systematically:
 1. **Track 1 — Architectural Compliance & Dependency Convergence**
    - Layer breaches: Does each file stay within its layer? Any data leakage upward, business leakage downward, layer skipping, resource tunneling, or shared-component pollution?
    - **Anti-fake-split & complexity audit**: Do newly split files/classes/functions yield tighter cohesion, genuinely fewer external dependencies, and independent constructability/comprehension? Hunt down **fake splits** (slicing tightly coupled state and dependencies across files via language syntax purely to shrink line counts) and zero-value wrapper layers.
-2. **Track 2 — Code Quality, Localized Edit Hygiene & Broken-Window Prevention**
+2. **Track 2 — Code Quality, Localized Edit Hygiene & Anti-Patch-Pollution**
+   - **Anti-sample-overfitting patches (Mandatory)**: Hunt for hardcoded domain keyword lists, sample-fitted regexes, magic blacklists, or stacked ad-hoc patches added to turn known failing fixtures green while masking structural/contract flaws;
    - Horizontal comparison across sibling files: Are there 3+ semantically identical duplicated patterns, or premature abstractions tying unrelated domains together?
    - Cleanliness & value semantics: Any dead code, compatibility junk, tombstone comments, bare magic values, or falsy null-check traps?
    - Localized edit hygiene: Any unnecessary full-file overwrites, unrelated mass formatting churn, or edits to out-of-scope modules?
@@ -61,7 +62,7 @@ Inspect each of the 5 hygiene tracks systematically:
    - Naming & placement: Are test files placed by durable domain/module? Hunt down temporary process-named test files named after tasks, batches, package IDs, waves, or tickets;
    - **Anti-cheating audit**: Any constructor bypassing / private-state mutation, unjustified lint or type-check suppression (`noqa`/`type: ignore`/`@ts-ignore`/`@SuppressWarnings`), or hand-rolled in-memory storage engines / framework fakes to force green tests?
    - **One-way Production -> Test dependency**: Hunt down null-checks, type probes, `if TESTING` switches, or relaxed validation branches planted in production code to accommodate test doubles;
-   - **Anti-Goodhart behavioral assertions**: Do tests verify real chains and observable business behavior (outputs, state, side effects, error semantics)? Hunt down coverage-padding hollow tests or mock-call-count-only assertions; verify constrained-environment degradations are explicitly documented.
+   - **Anti-Goodhart behavioral assertions & independent holdout verification**: Do tests verify real chains and observable business behavior (outputs, state, side effects, error semantics)? Hunt down coverage-padding hollow tests or mock-call-count-only assertions; for rule/parser/algorithm work, check whether acceptance relies solely on an implementer-fitted fixture JSON instead of frozen-code unseen holdout verification; verify constrained-environment degradations are explicitly documented.
 5. **Track 5 — Frontend Specifics** (if applicable)
    - Is derived state computed/memoized stably so re-renders never discard state?
    - Do async requests have race-condition protection and duplicate-load guards?
@@ -94,18 +95,18 @@ Common sweep examples:
 2. Document both **issues** and verified **compliant parts**;
 3. Group findings by `P0 (Blocker) / P1 (High) / P2 (Medium) / P3 (Suggestion)` with a phased fix sequence, multi-round verification trail, and an item-by-item acceptance checklist.
 
-Report section format (aligned 1:1 with change-package template `04-review.md`):
+Report section format (aligned 1:1 with change-package template `04-review.md`, using **anti-good-news ordering: defects & gaps first, highlights last**):
 
 ```markdown
 ## 1. Review Scope, Baseline & Lens Configuration
-## 2. Readiness & Overall Verdict
-## 3. Lens A: Implementation Correctness, Contracts & Security
-## 4. Lens B: Context-Free Blind Diff Hygiene Review (5 Tracks)
-## 5. Pattern Spread Results (Current-Round Must-Fix vs. Legacy Debt)
-## 6. Issue List (P0 / P1 / P2 / P3)
-   Each item: Source Lens (A/B/Spread) / Location (file:line) / Issue Category / Violated Rule / Fix Suggestion (before & after) / Re-check Status
+## 2. Residual Risks, Uncovered Blind Spots & Overall Verdict (Anti-Good-News First)
+## 3. Issue List (P0 / P1 / P2 / P3)
+   Each item: Source Lens (A/B/Spread/Holdout) / Location (file:line) / Issue Category / Violated Rule / Fix Suggestion (before & after) / Re-check Status
+## 4. Lens A: Implementation Correctness, Contracts & Security
+## 5. Lens B: Context-Free Blind Diff Hygiene Review (5 Tracks)
+## 6. Pattern Spread Results (Current-Round Must-Fix vs. Legacy Debt)
 ## 7. Compliant Highlights
-## 8. Fix Sequence, Multi-Round Closure & Acceptance Checklist
+## 8. Fix Sequence, Multi-Round Stateless Closure & Acceptance Checklist
 ```
 
 ### Pass 5: Persist Report & Multi-Agent Blind Review Execution (Verbal Conclusions Do Not Count)
@@ -115,8 +116,8 @@ Determine persistence target by operating mode:
 - **Standalone review (`full` / `lite`, no active feature package)**: Create a dedicated review package via `python <skill-path>/scripts/godkey_gate.py new review-<scope> --type review --state active --project-root <root>`, write the report into **`04-review.md`**, and archive it via `godkey_gate.py archive review-<scope> --project-root <root>` (standalone review packages validate substantive content in `04-review.md` only, without colliding with uncommitted code being reviewed, and skip `qualityGates`; open a standard feature package later if fixes are scheduled);
 - **`external` mode**: Output the complete report in chat and persist to a user-specified path if requested.
 
-#### Multi-Agent Blind Review Execution
-- While the coordinator runs Lens A (against plan & blueprints), spawn an **independent blind-review agent** for Lens B: pass ONLY the `git diff` (or baseline diff range), the full list of added/modified files (including tests), and project standards paths — **omit implementation chat context, author excuses, and pre-judged conclusions**;
-- Any fake split, broken-window spread, test cheating, or production backdoor caught by the blind-review agent is reported directly to the coordinator as `P0/P1`; the coordinator merges Lens A + Lens B into the complete `04-review.md`, drives fixes, and verifies closure against the real `git diff`.
+#### Multi-Agent Blind Review Execution (see [Orchestration Mode](orchestration-mode.md))
+- While the Lead runs Lens A (against plan, blueprints, and real `git diff`), spawn a **physically read-only, brand-new stateless independent blind-review agent** for Lens B: pass ONLY the `git diff` (or baseline diff range), the full list of added/modified files (including tests), and project standards paths — **omit implementation chat context, author excuses, and "all green — verify these items" scorecards**;
+- Any sample-overfitting patch, fake split, broken-window spread, test cheating, or production backdoor caught by the blind-review agent is reported directly to the Lead as `P0/P1`; the Lead sends fixes back to Workers (never hand-patching), **re-freezes code, and spawns a fresh blind reviewer for re-verification** before consolidating `04-review.md` against the real `git diff`.
 
 > Never wave through real-chain risks based solely on passing pure-function unit tests; never substitute single-lens author self-review for context-free blind review; never deliver a review report without concrete acceptance criteria.

@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stderr, "reconfigure"):
@@ -38,6 +40,14 @@ from _gate_quality import (  # noqa: E402
     run_quality_gates,
     validate_quality_gates_config,
     validate_scope_limits_config,
+)
+from _gate_guard import (  # noqa: E402
+    format_orchestration_config_summary,
+    handle_guard_event,
+    install_harness_hooks,
+    normalize_doc_root_arg,
+    validate_guard_config,
+    validate_orchestration_config,
 )
 
 STATE_DIRS: Dict[str, str] = {
@@ -78,7 +88,7 @@ LITE_STATIC_ITEMS: List[str] = [
 ]
 
 DEFAULT_CODE_EXTS: Set[str] = {
-    ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte",
+    ".py", ".ipynb", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".svelte",
     ".go", ".rs", ".java", ".kt", ".kts", ".scala", ".cs", ".cpp", ".cc",
     ".c", ".h", ".hpp", ".rb", ".php", ".swift", ".dart", ".sh", ".bash",
     ".ps1", ".sql", ".graphql", ".proto",
@@ -349,6 +359,12 @@ def load_config(doc_root: Path) -> Optional[Dict]:
     )
     merged["scopeLimits"] = validate_scope_limits_config(
         merged.get("scopeLimits"), cfg_path, GateConfigError
+    )
+    merged["orchestration"] = validate_orchestration_config(
+        merged.get("orchestration"), cfg_path, GateConfigError
+    )
+    merged["guard"] = validate_guard_config(
+        merged.get("guard"), cfg_path, GateConfigError
     )
     return merged
 
@@ -964,6 +980,14 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _join_doc_rel(doc_root_rel: str, sub: str) -> str:
+    """Join doc_root relative path with a sub-path cleanly (compatible with `--doc-root .`, never emits `./...`)."""
+    clean_sub = sub.strip("/")
+    if not doc_root_rel or doc_root_rel == ".":
+        return clean_sub
+    return f"{doc_root_rel.strip('/')}/{clean_sub}".strip("/")
+
+
 def cmd_audit(args: argparse.Namespace) -> int:
     project_root = Path(args.project_root).resolve()
     mode, doc_root, cfg, extras = discover_project_doc(project_root, args.doc_root)
@@ -1007,7 +1031,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     doc_root_rel = to_posix_rel(doc_root, project_root)
     local_only_tag = ""
     if doc_root_rel is not None:
-        changes_rel = f"{doc_root_rel}/{changes_dir_name}".strip("/")
+        changes_rel = _join_doc_rel(doc_root_rel, changes_dir_name)
         if is_active_progress_local_only(project_root, changes_rel) or is_hotfix_local_only(
             project_root, f"{changes_rel}/hotfix-log.md"
         ):
@@ -1030,6 +1054,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
     hotfix_file = changes_root / "hotfix-log.md"
     print(f"  hotfix-log.md: {'present' if hotfix_file.is_file() else 'MISSING'}")
     for line in format_quality_config_summary(cfg):
+        print(line)
+    for line in format_orchestration_config_summary(cfg):
         print(line)
     return 0
 
@@ -1261,8 +1287,9 @@ def evaluate_sync(
         failures.append(f"Docs directory is outside project root: {doc_root}")
         return False, infos, warnings, failures
 
-    changes_rel = f"{doc_root_rel}/{cfg['changesDir']}".strip("/")
+    changes_rel = _join_doc_rel(doc_root_rel, cfg["changesDir"])
     hotfix_rel = f"{changes_rel}/hotfix-log.md"
+    cfg_file_rel = _join_doc_rel(doc_root_rel, ".godkey.json")
     changes_root = doc_root / cfg["changesDir"]
     hotfix_local_only = is_hotfix_local_only(project_root, hotfix_rel)
     active_local_only = is_active_progress_local_only(project_root, changes_rel, package_dir)
@@ -1277,6 +1304,18 @@ def evaluate_sync(
         )
     hints = cfg.get("codePathHints", {})
     sync_rules = cfg.get("staticSyncRules", {})
+
+    root_static_prefixes: Set[str] = set()
+    if doc_root_rel == ".":
+        base_items = FULL_STATIC_ITEMS if mode == "full" else LITE_STATIC_ITEMS
+        for it in base_items:
+            root_static_prefixes.add(it.strip("/"))
+        for rule_list in sync_rules.values():
+            if isinstance(rule_list, list):
+                for pat in rule_list:
+                    p_clean = str(pat).replace("\\", "/").strip("/")
+                    if p_clean:
+                        root_static_prefixes.add(p_clean)
 
     static_docs_changed: List[str] = []
     dynamic_docs_changed: List[str] = []
@@ -1293,7 +1332,7 @@ def evaluate_sync(
 
     for entry in entries:
         rel = entry.path
-        if rel == f"{doc_root_rel}/.godkey.json":
+        if rel == cfg_file_rel:
             continue
 
         if rel == changes_rel or rel.startswith(f"{changes_rel}/"):
@@ -1303,7 +1342,12 @@ def evaluate_sync(
                     dynamic_waiver_candidates.append(rel)
             continue
 
-        if rel == doc_root_rel or rel.startswith(f"{doc_root_rel}/"):
+        if doc_root_rel == ".":
+            is_static_doc_rel = any(rel == pref or rel.startswith(f"{pref}/") for pref in root_static_prefixes)
+        else:
+            is_static_doc_rel = rel == doc_root_rel or rel.startswith(f"{doc_root_rel}/")
+
+        if is_static_doc_rel:
             fname = Path(rel).name
             if entry.status == "D":
                 warnings.append(f"Static doc deleted (does not satisfy sync): {rel}")
@@ -1712,11 +1756,18 @@ def cmd_archive(args: argparse.Namespace) -> int:
 HOOK_MARKER = "# GODKEY-SKILL-MANAGED-HOOK"
 
 
+def _escape_posix_dquote(val: str) -> str:
+    return val.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+
+
 def cmd_install_hook(args: argparse.Namespace) -> int:
     project_root = Path(args.project_root).resolve()
     if not is_git_repo(project_root):
         print(f"ERROR: Not a Git repository: {project_root}", file=sys.stderr)
         return 1
+
+    # Validate --doc-root and existing .godkey.json BEFORE writing pre-commit hook
+    discover_project_doc(project_root, args.doc_root)
 
     code, out, err = run_git(project_root, ["rev-parse", "--git-path", "hooks/pre-commit"])
     if code != 0 or not out.strip():
@@ -1737,8 +1788,9 @@ def cmd_install_hook(args: argparse.Namespace) -> int:
             )
             return 1
 
-    script_posix = Path(__file__).resolve().as_posix()
-    doc_root_flag = f' --doc-root "{args.doc_root}"' if args.doc_root else ""
+    script_posix = _escape_posix_dquote(Path(__file__).resolve().as_posix()).replace("}", "\\}")
+    norm_doc_root = normalize_doc_root_arg(project_root, args.doc_root)
+    doc_root_flag = f' --doc-root "{_escape_posix_dquote(norm_doc_root)}"' if norm_doc_root else ""
     hook_body = f"""#!/usr/bin/env sh
 {HOOK_MARKER}
 # Cross-harness pre-commit check verifying progress / static doc sync
@@ -1749,14 +1801,14 @@ if [ ! -f "$GATE_SCRIPT" ]; then
   exit 0
 fi
 
-if python3 -c "import sys" >/dev/null 2>&1; then
+if python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" >/dev/null 2>&1; then
   PY_CMD="python3"
-elif python -c "import sys" >/dev/null 2>&1; then
+elif python -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" >/dev/null 2>&1; then
   PY_CMD="python"
-elif py -3 -c "import sys" >/dev/null 2>&1; then
+elif py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)" >/dev/null 2>&1; then
   PY_CMD="py -3"
 else
-  echo "[godkey-hook] No working Python 3 interpreter found; skipping check" >&2
+  echo "[godkey-hook] No working Python 3.8+ interpreter found; skipping check" >&2
   exit 0
 fi
 
@@ -1770,6 +1822,55 @@ $PY_CMD "$GATE_SCRIPT" check-sync --staged --mode {args.mode} --project-root "$R
         pass
 
     print(f"PASS: Installed Git pre-commit hook (mode={args.mode}) -> {hook_path}")
+    return 0
+
+
+def cmd_guard(args: argparse.Namespace) -> int:
+    return handle_guard_event(
+        harness=args.harness,
+        event=args.event,
+        cli_project_root=args.project_root,
+        explicit_doc_root=args.doc_root,
+        skill_root=SKILL_ROOT,
+        code_exts=DEFAULT_CODE_EXTS,
+        active_state_dir=STATE_DIRS["active"],
+        discover_fn=discover_project_doc,
+        evaluate_sync_fn=evaluate_sync,
+        run_quality_gates_fn=run_quality_gates,
+    )
+
+
+def cmd_install_harness_hooks(args: argparse.Namespace) -> int:
+    project_root = Path(args.project_root).resolve()
+    if not project_root.is_dir():
+        print(f"ERROR: Target project directory does not exist: {project_root}", file=sys.stderr)
+        return 1
+
+    # Validate --doc-root and existing .godkey.json BEFORE writing hook files
+    mode, _, _, _ = discover_project_doc(project_root, args.doc_root)
+
+    try:
+        written, fell_back = install_harness_hooks(
+            project_root=project_root,
+            script_path=Path(__file__).resolve(),
+            harness=args.harness,
+            doc_root=args.doc_root,
+            portable=args.portable,
+            script_path_override=args.script_path,
+        )
+    except (ValueError, json.JSONDecodeError, OSError) as exc:
+        print(f"ERROR: Failed to install harness hooks: {exc}", file=sys.stderr)
+        return 1
+
+    for p in written:
+        print(f"PASS: Installed engine-level harness guard (harness={args.harness}) -> {p}")
+    if fell_back:
+        print(
+            "WARNING: Script path lies outside both project root and home directory; `--portable` fell back to the local path. "
+            "Pass `--script-path` to write a shared team path (e.g., `~/.agents/skills/godkey-skill/scripts/godkey_gate.py`)."
+        )
+    if mode not in ("full", "lite"):
+        print("INFO: No `.godkey.json` detected yet; guards will activate automatically once initialized.")
     return 0
 
 
@@ -1845,6 +1946,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("--mode", choices=("commit", "strict"), default="commit", help="Hook strictness")
     p_hook.add_argument("--force", action="store_true", help="Overwrite existing non-godkey hook")
     p_hook.set_defaults(func=cmd_install_hook)
+
+    p_guard = sub.add_parser("guard", help="Cross-harness engine lifecycle guard (for Antigravity hooks.json / Claude Code settings.json)")
+    p_guard.add_argument("--harness", choices=("antigravity", "claude-code"), required=True, help="Target harness")
+    p_guard.add_argument(
+        "--event",
+        choices=("pre-invocation", "pre-tool", "stop", "compact-recovery", "subagent-start"),
+        required=True,
+        help="Lifecycle hook event",
+    )
+    p_guard.add_argument("--project-root", default=None, help="Explicit project root (auto-resolved from stdin cwd/workspacePaths when omitted)")
+    p_guard.add_argument("--doc-root", default=None, help="Explicit docs root (optional for multi-module repos)")
+    p_guard.set_defaults(func=cmd_guard)
+
+    p_hh = sub.add_parser("install-harness-hooks", help="Non-destructively install Antigravity (.agents/hooks.json) / Claude Code (.claude/settings.json) guards")
+    add_common(p_hh)
+    p_hh.add_argument("--harness", choices=("antigravity", "claude-code", "all"), default="all", help="Target harness: antigravity / claude-code / all (default)")
+    p_hh.add_argument("--portable", action="store_true", help="Emit team-portable commands (repo-relative or cross-platform home runner) using generic `python`")
+    p_hh.add_argument("--script-path", default=None, help="Explicitly override the `godkey_gate.py` path written into hook configs")
+    p_hh.set_defaults(func=cmd_install_harness_hooks)
 
     return parser
 

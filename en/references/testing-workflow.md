@@ -31,6 +31,7 @@ Match change types to minimum verification requirements:
 | Threshold / numeric / boundary logic | Zero, null/None, below-limit, exact-limit, and over-limit cases |
 | Bug fix | **Write a failing reproduction test first**, then verify it passes after the fix |
 | CLI / scripts / gate tools | End-to-end execution in an isolated temporary directory |
+| Rules / parsers / algorithms / data pipelines | **Frozen-code independent blind verification on zero-overlap unseen samples or adversarial edge cases** (never rely solely on tuning fixtures) |
 
 Explicitly list **what is not tested and why** (already covered / environment constrained / N/A).
 
@@ -62,6 +63,7 @@ When the current environment **objectively lacks external dependencies** (e.g., 
 - **One-way Production -> Test dependency**: Never plant null-checks, type probes, `if TESTING` switches, or relaxed validation branches in production code to accommodate test doubles; tests adapt to genuine production contracts, never the reverse.
 - **Test observable business behavior (Anti-Goodhart)**: Assert externally observable outputs, persisted state changes, side effects, and error semantics; never write coverage-padding hollow tests that invoke code without verifying behavior, or brittle tests that assert only mock call counts.
 - **Place tests by durable module (No process-named test files)**: Follow the repository's durable domain/module layout and naming conventions (defaulting to `tests/<module>/test_<feature>.<ext>` mirroring source). **Never** create temporary or process-named test files named after tasks, batches, package IDs, waves, or tickets (e.g., `test_batch2_fix.py`, `test_wave3_xxx.spec.ts`) to avoid parallel conflicts or tag tickets.
+- **Code freeze & independent holdout verification (Anti-Fixture-Gaming)**: For rules, parsers, cleaners, extractors, classifiers, or complex data pipelines, **freeze the code before verification**; have a detached read-only verifier run against **zero-overlap unseen real samples or adversarial boundary cases** never touched during tuning, **logging every failure without patching mid-run** (explicitly separating own design defects from upstream physical limits) for Lead-driven root-cause redesign. Never package a `0 errors` JSON tuned on known failing fixtures as proof of generalization.
 - **Edge cases first & data isolation**: Cover `None`/`null`, `0`, empty collections/strings, max/extreme limits, timeouts, and concurrency races; never pollute production environments, and clean up temp fixtures automatically.
 
 ---
@@ -79,13 +81,14 @@ When the current environment **objectively lacks external dependencies** (e.g., 
 
 ## Pass 4: Coverage Audit & Anti-Cheating Gap Closing
 
-Cross-check against Pass 1 scope and anti-Goodhart discipline (6 mandatory checks):
+Cross-check against Pass 1 scope and anti-Goodhart discipline (7 mandatory checks):
 1. Does every directly modified behavior have automated business-behavior verification?
 2. Has every critical chain and core error path been exercised at least once?
 3. Are zero, null, and boundary thresholds covered?
 4. Were any core dependencies silently mocked without explicit degradation notes?
 5. Are there any test-cheating or Goodhart smells (bypassing constructors, suppressing lint/type checks, hand-rolling fake storage engines, coverage-padding hollow tests, mock-call-count-only assertions, process-named test files)?
 6. Were any null-checks, type probes, `if TESTING` switches, or backdoor branches planted in production code to accommodate test doubles?
+7. (For rules/parsers/algorithms/data pipelines) Was **frozen-code independent verification against zero-overlap unseen samples / adversarial boundaries** executed instead of presenting a tuned fixed-pool JSON?
 
 Any gap or violation found -> return to Pass 2, fix it, and re-run Pass 3.
 
@@ -93,7 +96,7 @@ Any gap or violation found -> return to Pass 2, fix it, and re-run Pass 3.
 
 ## Pass 5: Persist Test Report
 
-Record targeted run commands, actual `qualityGates` gate outputs, pass/total counts, chain verification matrix (including any degradation notes), test hygiene / anti-Goodhart self-check, and uncovered items:
+Record **uncovered items & known limitations FIRST**, followed by targeted run commands, actual `qualityGates` gate outputs, pass/total counts, chain verification matrix (including degradation & holdout verification notes), and test hygiene / anti-Goodhart self-check:
 - **`full` / `lite` feature package**: Fill Section 2 ("Test Report") of **`03-test.md`**;
 - **Hotfix**: Record via `godkey_gate.py hotfix --verify "..."` into `hotfix-log.md`;
 - **`external` mode**: Output the full test report with actual executed commands and output summaries in chat.

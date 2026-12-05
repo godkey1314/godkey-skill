@@ -29,69 +29,38 @@ python <godkey-skill路径>/scripts/godkey_gate.py install-hook --project-root .
 
 ---
 
-## 二、可选增强：Harness 原生 Hook
+## 二、引擎级硬守卫：Antigravity & Claude Code 原生 Hook（防压缩失忆 + 防子 Agent 不看 Skill）
 
-如果宿主支持会话结束钩子（例如 Claude Code 的 `Stop` Hook），可直接调用同一个 `godkey_gate.py`，防止 AI 在“不提交 Git、直接改完文件就收工”的场景下跳过进度、静态同步或质量门禁校验：
+除 `pre-commit` 外，可通过 `godkey_gate.py install-harness-hooks` 一键为项目安装**引擎级生命周期硬守卫**（底层统一调用 `godkey_gate.py guard`，纯 Python 3.8+ 标准库，安全合并已有配置不覆盖你的其他自定义 Hook）：
 
-- **必须遵守的三条防坑铁律**：
-  1. **将输出重定向至 `stderr`（`1>&2`）**：Claude Code `Stop` Hook 仅在返回退出码 **`2`** 时把 `stderr` 内容回传给模型修复；若不合并 `stdout` 到 `stderr`，模型将看不到门禁诊断详情；
-  2. **检查 stdin JSON 中的 `stop_hook_active` 防死循环**：当门禁因外部环境原因首次拦截后，二次尝试停止时 Claude Code 会在 stdin JSON 中传入 `"stop_hook_active": true`；Hook 必须检测该字段并直接 `exit 0` 放行，否则会陷入无限拦截死循环；
-  3. **多模块仓库传 `--doc-root`**：若项目存在多个 `*_doc/` 目录或自定义文档根目录，在命令末尾显式追加 `--doc-root <文档目录>`（如 `--doc-root backend_doc`）。
+```bash
+# 同时安装 Antigravity（.agents/hooks.json）与 Claude Code（.claude/settings.json）
+python <godkey-skill路径>/scripts/godkey_gate.py install-harness-hooks --harness all --project-root .
 
-- **跨平台默认（Linux / macOS / Windows Git Bash）**：Claude Code 在 Windows 下默认使用 Git Bash 执行 Hook，**可直接复用** [claude-code-settings.example.json](claude-code-settings.example.json)（双引号内使用 `$HOME` 而非 `~`，已内置 `python3` / `python` / `py -3` 自动探测、解释器缺失时优雅 `exit 0`、`stop_hook_active` 守卫与 `1>&2` 重定向；多模块仓可在 `--project-root .` 后追加 `--doc-root <目录>`）。
-- **原生 PowerShell / Windows 非 Bash 宿主（兼容自带 `powershell` 5.1 与跨平台 `pwsh` 7+）**：避免将含 `$var` 的多语句塞入易被外层双引号破坏变量展开的一行命令；建议保存为独立脚本（如 `.claude/hooks/godkey-stop.ps1`），再由宿主配置通过 `-File` 调用（`powershell -NoProfile -ExecutionPolicy Bypass -File ".claude/hooks/godkey-stop.ps1"` 或 `pwsh -NoProfile -File ".claude/hooks/godkey-stop.ps1"`）：
-  ```powershell
-  # .claude/hooks/godkey-stop.ps1
-  [Console]::OutputEncoding = [Text.Encoding]::UTF8
-  $OutputEncoding = [Text.Encoding]::UTF8
+# 仅安装单个宿主（antigravity 或 claude-code）；团队共用提交入库时可加 --portable（前提：`python` 在各成员 `PATH` 中；自动生成仓内相对路径或主目录跨平台引导命令；若脚本不在仓内或主目录下可传 --script-path，支持 ~/、$HOME/、${HOME}/、%USERPROFILE%/ 或仓内相对路径）
+python <godkey-skill路径>/scripts/godkey_gate.py install-harness-hooks --harness antigravity --project-root . --portable
+python <godkey-skill路径>/scripts/godkey_gate.py install-harness-hooks --harness claude-code --project-root . --portable
 
-  # 1. 检查 stdin JSON 中的 stop_hook_active 防止无限拦截死循环
-  if ([Console]::IsInputRedirected) {
-      $raw = [Console]::In.ReadToEnd()
-      if ($raw) {
-          try {
-              $payload = $raw | ConvertFrom-Json
-              if ($payload.stop_hook_active) { exit 0 }
-          } catch {}
-      }
-  }
+# 多模块仓库显式绑定文档根目录
+python <godkey-skill路径>/scripts/godkey_gate.py install-harness-hooks --harness all --project-root . --doc-root backend_doc
+```
 
-  # 2. 定位 godkey_gate.py（不存在则优雅放行）
-  $script = if ($env:GODKEY_GATE_SCRIPT) {
-      $env:GODKEY_GATE_SCRIPT
-  } else {
-      Join-Path $HOME '.claude\skills\godkey-skill\scripts\godkey_gate.py'
-  }
-  if (-not (Test-Path -LiteralPath $script)) { exit 0 }
+### 硬守卫解决的 4 个真实顽疾（仅对含 `.godkey.json` 的正式项目生效，纯读与改文档 0 干扰）
 
-  # 3. 探测可用 Python 3 解释器（避开 Windows Store 空壳；全部缺失时优雅 exit 0 而非 exit 2）
-  $pyExe = $null
-  $pyArgs = @()
-  foreach ($cand in @(
-      @{ Cmd = 'python3'; Args = @() },
-      @{ Cmd = 'python';  Args = @() },
-      @{ Cmd = 'py';      Args = @('-3') }
-  )) {
-      if (Get-Command $cand.Cmd -ErrorAction SilentlyContinue) {
-          $probeArgs = $cand.Args
-          & $cand.Cmd @probeArgs -c "import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)" *> $null
-          if ($LASTEXITCODE -eq 0) {
-              $pyExe = $cand.Cmd
-              $pyArgs = $cand.Args
-              break
-          }
-      }
-  }
-  if (-not $pyExe) { exit 0 }
+| 顽疾 | Antigravity（[antigravity-hooks.example.json](antigravity-hooks.example.json)） | Claude Code（[claude-code-settings.example.json](claude-code-settings.example.json)） | 物理效果 |
+|---|---|---|---|
+| **压缩后失忆不读 Skill** | `PreInvocation` 扫描 `transcript.jsonl` 中的 `CHECKPOINT` 压缩点，经 `injectSteps` 强注恢复铁律与活跃功能包路径 | `SessionStart`（`matcher: "compact"`）在压缩完成后即时输出恢复铁律注入上下文 | 刚压缩完即自动补回规范上下文（每次压缩只注一次不刷屏） |
+| **跳过 Skill 或压缩后直接偷改源码** | `PreToolUse`（`edit_file\|write_file\|write_to_file\|replace_file_content\|multi_replace_file_content`）校验当前窗口（或最新 `CHECKPOINT` 后）是否已读 `SKILL.md` 与项目规范（施工 Worker 须两者皆读），否则返回 `decision: "deny"`；仓内/全局/Worktree/外部受保护守卫与门禁文件（`.agents/hooks.json` / `.gemini/**/hooks.json` / `.git/hooks/*` / 自定义 `core.hooksPath` / `.git/config` / Worktree `.git` 指针 / `.godkey.json` / 外部 `godkey-skill/scripts/*`）子 Agent 硬拒、主会话强制 `force_ask` 人工确认 | `PreToolUse`（`Edit\|Write\|MultiEdit\|NotebookEdit\|Agent\|Task`）优先读取子 Agent 独立轨迹（`agent_transcript_path` / `subagents/agent-<id>.jsonl` / 同级 `agent-<id>.jsonl`，首轮未落盘时 fail-closed 拦截，绝不混用父会话记录），未读直接 `exit 2` + `stderr` 弹回；同时禁止只读子 Agent 借 `Agent`/`Task` 派发可写子 Agent 越权绕过冻结锁；仓内/全局/Worktree/外部受保护配置与脚本同样拒绝子 Agent 篡改并要求 `ask` 确认 | 针对文件编辑工具物理拦截源码改写与静默自毁守卫（纯 Shell 重定向旁路由 Git `pre-commit` 门禁兜底；若本窗口未调用编辑工具且未派发 Worker，为免误拦只读问答回合，`Stop` Hook 不会介入） |
+| **派子 Agent 不看 Skill** | `PreToolUse`（`invoke_subagent`）通过 `overwrite.Prompt` 在派单顶部硬焊本机 `SKILL.md`、规范路径与角色铁律（自动跳过 `browser`/`image-generator`，盲审角色隔离施工上下文与压缩包路径，防伪造角色头提权，只读角色无条件禁止改写任何文件） | `SubagentStart` 向子 Agent 注入 `additionalContext` 硬协议头（`general-purpose` 注入中性协议防盲审泄密，`Explore`/`Plan` 归入只读探索）；`PreToolUse` 结合 `agent_id`/`agent_type` 与子 Agent 独立轨迹首条派单识别只读盲审/摸底角色（如使用自定义只读代理类型如 `blind-reviewer` 可在首轮无轨迹时即直接锁死只读） | 就算总包漏提 Skill，子 Agent 首行也已被引擎焊死规范与红线 |
+| **编排模式总包手痒写业务码 / 草率收工** | 活跃包 `01-方案.md` 独立一行声明 `<!-- godkey-execution-mode: orchestrator -->` 时 `PreToolUse` 拦总包改非 `godkey-lead-owned` 源码；`Stop` 仅在工作区存在未提交改动且本窗口写过文件或派发过施工 Worker 时复用 `check-sync --mode commit`（含 `fullyIdle` 后台任务避让与 `continuationActive` 防死循环守卫，绝不回退扫描 `HEAD~1..HEAD`） | 同上，`Stop` 检查 `stop_hook_active`、工作区未提交变动与本窗口写记录后复用 `check-sync --mode commit`（`exit 2` 阻断） | 总包稳守轻上下文，后台子 Agent 未结束不误打断，只读问答回合绝不被历史提交误拦 |
 
-  # 4. 执行门禁检查（多模块仓可在数组末尾追加 '--doc-root', '<文档目录>'）
-  $gateArgs = @($script, 'check-sync', '--mode', 'commit', '--project-root', '.')
-  $out = & $pyExe @pyArgs @gateArgs 2>&1
-  if ($LASTEXITCODE -ne 0) {
-      [Console]::Error.WriteLine(($out -join [Environment]::NewLine))
-      exit 2
-  }
-  ```
-- **触发边界提示**：`Stop` Hook 会在每次会话结束时检查当前工作区；如果工作区本就残留了未处理的临时代码改动而你在跑纯问答会话，建议先暂存/清理工作区或只用 Git `pre-commit` Hook。
-- **多 Agent 协同场景**：由**主控/协调者**在合并全部 Worker 产物并完成正交双视角终审后统一触发 `godkey_gate.py check-sync` / `archive`（Worker 只在各自被切分的长期模块内施工并跑局部快验，不在未合并的半成品状态越权跑 `archive` 或提前归档）。
-- **其他 Harness（Antigravity / Codex / OpenCode / Cursor）**：直接依赖 Skill 的**关卡 5 铁律**——任务宣称完成前，必须由主控实际运行 `godkey_gate.py check-sync` 或 `godkey_gate.py archive` 并将完整 `PASS` 输出贴给用户。
+> **细粒度开关与识别边界**：可在项目 `.godkey.json` 的 `guard` 字段按需开关各项守卫（`requireSkillRead` / `injectSubagentProtocol` / `enforceCompactionRecovery` / `blockLeadSourceEdits`）；详见 [文档与变更体系](../references/文档与变更体系.md)。注意：在 Antigravity 下，子 Agent 依靠 `injectSubagentProtocol` 注入的 `[GODKEY-SUBAGENT-ROLE: ...]` 标记区分身份，若在启用 `orchestrator` 模式或 `blockLeadSourceEdits: true` 时关闭 `injectSubagentProtocol`，子 Agent 会被当作总包拦截；另角色判定优先认显式 `TypeName`、标准派单首行 `角色：...` / `Role: ...` 与身份名词，避免用含糊自由文案命名角色。
+> **跨平台与超时说明**：
+> - `--portable` 模式统一调用 `python`，要求团队成员环境中 `python` 位于 `PATH` 且指向 Python 3.8+（Claude Code 仓内相对路径会自动锚定 `"${CLAUDE_PROJECT_DIR:-.}/..."`，支持从子目录启动）；
+> - Windows 下 Claude Code 默认经 Git Bash 执行 Hook，`install-harness-hooks --harness claude-code` 会自动输出双引号正斜杠路径以兼容 Git Bash；手写 `claude-code-settings.example.json` 时同样建议在 Linux / macOS / Windows Git Bash 中保持 `$HOME` 与正斜杠；
+> - `Stop` Hook 默认超时 `60s`，建议仅把数秒内完成的快门禁放在 `commit` 模式，重型全量测试放在 `archive`/`strict` 模式。
+> **副作用提示**：正式项目装上硬守卫后，哪怕临时想跳过规范硬改两行代码也会被拦一次（可按需临时将 `.agents/hooks.json` 中 `"godkey-guard"` 设为 `"enabled": false` 或调整 `.godkey.json` `guard` 字段）。
+
+### 补充说明
+- **多 Agent 协同场景**：由**总包/协调者**在回收全部 Worker 产物并完成代码冻结与无状态双视角终审后统一触发 `godkey_gate.py check-sync` / `archive`；`guard --event stop` 会自动识别带 `[GODKEY-SUBAGENT-ROLE: ...]` 标记（Antigravity）或带 `agent_id`/`agent_type`（Claude Code，含 `general-purpose`）的子 Agent 会话并直接放行，避免子 Agent 在半成品状态被误拦；同时若总包在当前窗口派发了施工 Worker，总包收尾时仍会触发 `Stop` 门禁防止漏更文档。
+- **其他 Harness（Codex / OpenCode / Cursor）**：结合 Git `pre-commit` Hook、常驻 `AGENTS.md`/`GEMINI.md` 锚点规则，以及关卡 5 硬门禁（任务完成前必须实际运行 `godkey_gate.py check-sync` 或 `archive` 并贴出完整 `PASS` 输出）。

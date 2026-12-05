@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-> A cross-harness structured engineering methodology — built to stop AI coding agents from guessing, patching blindly, copying broken-window debt, fake-splitting or cheating tests, and leaving documentation permanently out of date.
+> A cross-harness structured engineering methodology — built to stop AI coding agents from guessing, drifting inside bloated single contexts, stacking sample-fitted patches, copying broken-window debt, fake-splitting or cheating tests, hiding defects behind good-news summaries, and leaving documentation out of date.
 
 ---
 
@@ -20,8 +20,9 @@ It replaces an agent's default shortcut behavior:
 ```text
 Default AI: Skim a few lines → patch from training memory → copy broken-window debt or write hollow tests → skip doc updates → done
 With Skill: Negative pre-filter → script audit & mode detection → blueprint, standards & authority hierarchy alignment
-            → read-only codebase recon → single-package plan & layering on disk → disciplined edits & convergence-true splits
-            → orthogonal dual-lens review + anti-Goodhart testing → static truth sync + quality & scope gates PASS
+            → read-only codebase recon & auto orchestration routing → single-package plan & layering on disk
+            → context-isolated implementation (anti-sample-patching) → code-freeze stateless blind review & holdout verification (anti-good-news)
+            → static truth sync + quality & scope gates PASS
 ```
 
 ---
@@ -33,11 +34,11 @@ With Skill: Negative pre-filter → script audit & mode detection → blueprint,
 - **Dynamic Change Layer**: Follows a **single-package rhythm** (one independently verifiable requirement = one feature package — never bundle loosely related requirements together, and never fragment into per-worker sub-packages), consolidating plan, cross-session progress, tests, code review, plus `ops/` for migration SQL and one-off scripts into a single cohesive package.
 - **Four-State Folder State Machine**: `01-draft/` → `02-active/` → `03-paused/` → `99-archive/`. Directory location *is* the status — no more forgotten status fields inside Markdown prose.
 
-### 2. Authority Hierarchy, Anti-Goodhart Design, Orthogonal Dual-Lens Review & Multi-Agent Collaboration
-- **Authority Hierarchy (Anti-Broken-Window)**: Explicitly enforces `Explicit Project Standards / Architectural Contracts` > `Actual Framework / Runtime Constraints` > `Compliant Existing Style Patterns`. Legacy broken windows are logged as debt, never copied as templates.
-- **Anti-Goodhart First Principles**: Module splits are judged by **cohesive responsibility and genuine external dependency convergence** (no fake splits that slice tightly coupled state across files just to shrink line counts). Testability is a design signal — test observable business behavior; never bypass constructors, suppress lint/type checks, hand-roll fake storage engines, or plant test-accommodating backdoor branches in production code.
-- **Orthogonal Dual-Lens Review (Anti-Confirmation-Bias)**: Pass 4 splits into **Lens A (context-aware review of business correctness, contracts, and security against the plan/blueprint)** and **Lens B (context-free blind diff hygiene review — preferably executed by an independent blind-review agent in multi-agent workflows)**.
-- **Multi-Agent Collaboration Contract**: The coordinator owns both ends (Pass 0–2 / 4–5); **standards travel with write permissions** (every worker reads core coding and testing standards directly before editing); boundaries are cut by durable domain/module ownership with serialized merging on shared files; process-named batch/wave files and unauthorized package creation or transitions by workers are forbidden.
+### 2. Authority Hierarchy, Anti-Goodhart Design, `auto` Orchestration & Stateless Blind Review
+- **Authority Hierarchy (Anti-Broken-Window)**: Explicitly enforces `Explicit Project Standards / Architectural Contracts` > `Actual Framework / Runtime Constraints` > `Compliant Existing Style Patterns`. Legacy broken windows are logged as debt, never copied; sample-fitted keyword/regex patches to game known failing fixtures are strictly forbidden.
+- **Anti-Goodhart First Principles**: Module splits are judged by **cohesive responsibility and genuine external dependency convergence** (no fake splits). Testability is a design signal — test observable business behavior; never bypass constructors, suppress lint/type checks, hand-roll fake storage engines, or plant production test backdoors.
+- **User-Owned `auto` Orchestration Mode**: **The user is the true decision-maker; the main session is the Engineering Lead / Orchestrator** (never tossing bare black-box A/B buttons for internal engineering trade-offs). Small single-module edits stay on the single-session fast path; cross-module, multi-file, or rule/parser/core refactors automatically enter Orchestration Mode — broad Pass 1 recon may use a read-only `Explorer` (while Lead still directly reads direct-change files and core base contracts), Lead stays hands-off in Pass 3 delegating to isolated `Worker`s who self-read standards, and harnesses without subagents degrade cleanly to copy-paste fresh-session handoff briefs.
+- **Code Freeze + Stateless Dual-Lens Blind Review + Anti-Good-News Delivery**: Pass 4 enforces **Code Freeze** (zero patching mid-verification), splitting into **Lens A (Lead checking plan & real `git diff`)** and **Lens B (brand-new stateless read-only blind reviewer — never fed excuses or "all green — check off these items" scorecards)**; rules/parsers/algorithms require frozen-code zero-overlap unseen holdout verification; delivery reports **residual defects & blind spots FIRST, highlights LAST**.
 
 ### 3. Four Operating Modes (Plus `uninitialized` Detection & Step 0 Negative Pre-Filter)
 | Mode | Best For | Layout (English `en/`) |
@@ -50,17 +51,17 @@ With Skill: Negative pre-filter → script audit & mode detection → blueprint,
 ### 4. Deterministic Unified Gate (`.godkey.json` Protocol + Cross-Harness Hooks)
 - Built-in zero-dependency Python 3.8+ CLI (`scripts/godkey_gate.py`, works on Windows / Linux / macOS):
   - `init`: Scaffolds `full` or `lite` documentation templates;
-  - `audit`: Mechanically outputs static doc health, all 4-state change packages, and a summary of configured `qualityGates` / `scopeLimits` in `.godkey.json`;
+  - `audit`: Mechanically outputs static doc health, all 4-state change packages, and a summary of configured `qualityGates` / `scopeLimits` / `orchestration` / `guard` in `.godkey.json`;
   - `new` / `move` / `hotfix`: Creates standard packages (`--type feature|review`), transitions states, and logs single-file hotfixes;
   - `check-sync` & `archive`: Enforces three gate categories together — all three must be green to `PASS`:
     1. **Static Truth Sync**: Inspects `git diff` and package `ops/` assets (`archive` / `commit` / `strict` / `hotfix` modes);
     2. **Pluggable Quality Gates (`qualityGates`)**: Declare project lint/typecheck/test/build commands in any language inside `.godkey.json` (e.g., `ruff`/`eslint`/`golangci-lint`/`checkstyle`, supporting `{python}`, `{project_root}`, and `whenChanged`) — **no CLI bypass flag and no waivers accepted**;
     3. **Scope Guardrails (`scopeLimits`)**: Enforces `hotfixMaxFiles` (default `1`), and optionally enables `maxModulesPerPackage` (recommended `5`, strong warning), `warnFiles` (recommended `20`, strong warning), and `blockFiles` (recommended `40`, hard non-waivable block; disabled by default when unconfigured for 100% backward compatibility);
-  - `install-hook`: Installs a portable Git `pre-commit` hook across all harnesses (worktree-safe and `--doc-root`-aware); `hooks/` also ships loop-safe native hook examples with output redirected to `stderr`.
+  - `install-hook`, `install-harness-hooks` & `guard`: `install-hook` installs a portable Git `pre-commit` hook; `install-harness-hooks` non-destructively installs **Antigravity (`.agents/hooks.json`) and Claude Code (`.claude/settings.json`) engine-level guards (`guard`)** — mechanically solving post-compaction Skill amnesia (`CHECKPOINT`/`compact` re-injection + `PreToolUse` hard deny), subagents ignoring Skill/standards (automatic protocol injection), and Lead editing source during Orchestration Mode.
 
-### 5. Two-Layer Progressive Disclosure + 11 Behavioral Evals
+### 5. Two-Layer Progressive Disclosure + 12 Behavioral Evals
 - `SKILL.md` (Judgment Layer) defines only the Step 0 negative pre-filter, gate criteria, and blocking invariants; concrete steps, templates, and decision tables live in `references/`, forcing agents to read the workflow before acting.
-- `evals/` provides **11** end-to-end behavioral verification scenarios covering trigger filtering, standard full lifecycle, hotfixes, dual-lens review, external-repo fallback, cross-session resume, multi-agent collaboration, authority hierarchy & anti-Goodhart design, and `qualityGates`/`scopeLimits` gate enforcement.
+- `evals/` provides **12** end-to-end behavioral verification scenarios covering trigger filtering, standard full lifecycle, hotfixes, dual-lens review, external-repo fallback, cross-session resume, orchestration & single-package rhythm, authority hierarchy & anti-Goodhart design, `qualityGates`/`scopeLimits` gate enforcement, plus frozen holdout verification and engine-level hard hook guards.
 
 ---
 
@@ -79,10 +80,10 @@ godkey-skill/
 │   └── assets/templates/
 └── en/                           # Self-contained English Skill (install this directory)
     ├── SKILL.md                  # Judgment layer: Step 0 pre-filter + pre-flight audit + modes + 6 gates + blocking invariants
-    ├── references/               # development-workflow / code-review / testing-workflow / docs-and-changes
-    ├── scripts/                  # godkey_gate.py + real-Git integration regression test suite
-    ├── hooks/                    # Git pre-commit & multi-harness hook guide
-    ├── evals/                    # 11 behavioral verification scenarios
+    ├── references/               # development-workflow / orchestration-mode / code-review / testing-workflow / docs-and-changes
+    ├── scripts/                  # godkey_gate.py + _gate_quality.py + _gate_guard.py + regression test suite
+    ├── hooks/                    # Git pre-commit & Antigravity / Claude Code engine-guard examples & guide
+    ├── evals/                    # 12 behavioral verification scenarios
     └── assets/templates/         # full / lite / change-package templates (incl. .godkey.json protocol)
 ```
 
@@ -128,6 +129,9 @@ python en/scripts/godkey_gate.py archive export-users-excel --project-root <proj
 
 # Install the cross-harness Git pre-commit hook
 python en/scripts/godkey_gate.py install-hook --project-root <project-path>
+
+# Install Antigravity / Claude Code engine-level hard guards (anti-compaction amnesia + subagent compliance)
+python en/scripts/godkey_gate.py install-harness-hooks --harness all --project-root <project-path>
 ```
 
 ### 3. Run Self-Tests

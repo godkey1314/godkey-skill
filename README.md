@@ -2,7 +2,7 @@
 
 简体中文 | [English](README_EN.md)
 
-> 跨 Harness 通用结构化编程方法论 —— 专治 AI 靠猜、钻局部补丁、历史破窗蔓延、伪拆分与测试作弊、文档与代码脱节。
+> 跨 Harness 通用结构化编程方法论 —— 专治 AI 靠猜、单上下文偷懒漂移、看样本凑补丁、历史破窗蔓延、伪拆分与测试作弊、报喜藏忧及文档与代码脱节。
 
 ---
 
@@ -19,8 +19,8 @@ GodKey Skill 是一套**语言无关、框架无关、宿主无关**的 Agent �
 
 ```text
 默认 AI：扫几行代码 → 凭训练记忆写补丁 → 照抄历史破窗或写空壳测试 → 改完不更文档 → 结束
-加载后： 负向预过滤 → 脚本审计定模式 → 蓝图规范与权威层级对齐 → 只读源码摸底 → 单包定层落盘
-         → 精准施工与依赖收敛真拆分 → 正交双视角审查 + 反 Goodhart 测试 → 静态同步 + 质量与范围门禁 PASS
+加载后： 负向预过滤 → 脚本审计定模式 → 蓝图规范与权威层级对齐 → 只读源码摸底与 auto 编排分流 → 单包定层落盘
+         → 隔离上下文精准施工（反样本补丁） → 代码冻结无状态盲审与独立盲验（反报喜） → 静态同步 + 质量与范围门禁 PASS
 ```
 
 ---
@@ -32,11 +32,11 @@ GodKey Skill 是一套**语言无关、框架无关、宿主无关**的 Agent �
 - **动态迭代层**：遵循**单包节律**（一个独立可验需求 = 一个功能包，避免混装弱相关需求，也禁按 Worker 拆碎片包），将方案、跨会话进展、测试、审查、`ops/` 伴生迁移 SQL 与一次性脚本归拢到一体化工作包。
 - **四态文件夹状态机**：`01-待确认/` → `02-进行中/` → `03-已搁置/` → `99-已归档/`，目录位置本身即状态，不在正文维护状态字段。
 
-### 2. 权威层级、反 Goodhart 设计、正交双视角审查与多 Agent 协同
-- **权威层级（反历史破窗）**：显式确立 `显式项目规范 / 架构契约` > `框架/运行时真实约束` > `合法既有风格范式`，历史破窗记债不照抄。
+### 2. 权威层级、反 Goodhart 设计、`auto` 统领编排与无状态盲审
+- **权威层级（反历史破窗）**：显式确立 `显式项目规范 / 架构契约` > `框架/运行时真实约束` > `合法既有风格范式`，历史破窗记债不照抄；严禁为刷绿报错样本硬塞业务词表或特例正则补丁。
 - **反 Goodhart 第一性原理**：大模块拆分以**职责内聚与外部依赖数真正收敛**为标准（严禁横切强耦合状态的伪拆分）；可测性即设计信号（测业务可观测行为，禁止跳过构造器、压制 Lint/类型检查、手写假存储引擎或在生产代码植入迁就测试的后门分支）。
-- **正交双视角审查（治同源锚定）**：Pass 4 拆为**视角 A（带方案/蓝图上下文的业务正确性、契约与安全审查）**与**视角 B（脱离施工上下文的无预设 Diff 卫生盲审，多 Agent 场景优先独立盲审 Agent 执行）**。
-- **多 Agent 协同契约**：主控把关首尾（Pass 0–2 / 4–5）；**规范随写权限下沉**（Worker 开工前自行通读核心编码与测试规范）；按长期领域/模块切界、共享文件串行合并，严禁按批次/波次起过程命名文件或越权流转功能包。
+- **用户为主控的 `auto` 统领编排模式**：明确**用户是最终主控，主会话是工程总包（Lead / Orchestrator）**，禁止把工程权衡简成黑盒 A/B 按钮甩给用户。小改直通单会话；跨模块/达到文件阈值或规则算法重构自动切入编排模式——大范围 Pass 1 可派只读 `Explorer` 过滤噪音（直接改动与核心基类总包仍须亲读），Pass 3 总包不下场写业务码而由隔离上下文 `Worker` 自读规范施工，无 Subagent 宿主优雅降级为标准化新会话交接包。
+- **代码冻结 + 无状态双视角盲审 + 反报喜交付**：Pass 4 强制**代码冻结**（严禁边测边打补丁），拆为**视角 A（总包核验方案与真实 `git diff`）**与**视角 B（全新无状态只读盲审 Agent，严禁喂入施工辩解或“全绿请核销清单”）**；规则/解析/算法链路须用零重叠未见样本独立盲验；汇报强制**先列残余缺陷与盲区、后列通过项**。
 
 ### 3. 四种运行模式（加待初始化态 `uninitialized`，加第零步负向预过滤）
 | 模式 | 适用对象 | 文档形态（中文版 `zh/`） |
@@ -49,17 +49,17 @@ GodKey Skill 是一套**语言无关、框架无关、宿主无关**的 Agent �
 ### 4. 确定性统一门禁（`.godkey.json` 协议 + 跨 Harness Hook）
 - 内置纯 Python 3.8+ 标准库工具 `scripts/godkey_gate.py`（零外部依赖，跨 Windows / Linux / macOS）：
   - `init`：一键初始化 `full` 或 `lite` 模板；
-  - `audit`：机器输出静态文档健康度、4 态变更包清单以及 `.godkey.json` 已配置的 `qualityGates` / `scopeLimits` 摘要；
+  - `audit`：机器输出静态文档健康度、4 态变更包清单以及 `.godkey.json` 已配置的 `qualityGates` / `scopeLimits` / `orchestration` / `guard` 摘要；
   - `new` / `move` / `hotfix`：规范建包（支持 `--type feature|review`）、状态流转、小修台账；
   - `check-sync` & `archive`：统一验收三类门禁，全绿才 `PASS`：
     1. **静态真相同步**：核对 `git diff` 与功能包 `ops/`（支持 `archive` / `commit` / `strict` / `hotfix` 模式）；
     2. **可插拔质量门禁（`qualityGates`）**：在 `.godkey.json` 声明项目任意语言的 Lint/类型检查/单测/构建命令（如 `ruff`/`eslint`/`golangci-lint`/`checkstyle` 等，支持 `{python}`、`{project_root}` 与 `whenChanged`），**严禁 CLI 绕过参数也不接受任何 waiver 豁免**；
     3. **范围护栏（`scopeLimits`）**：约束 `hotfixMaxFiles`（默认 `1`），并可按需启用 `maxModulesPerPackage`（推荐 `5`，强告警）、`warnFiles`（推荐 `20`，强告警）与 `blockFiles`（推荐 `40`，硬阻断且不可豁免；未配置时默认不启用以 100% 兼容老项目）；
-  - `install-hook`：一键安装跨所有 Harness 通用的 Git `pre-commit` 钩子（兼容 worktree 与多模块 `--doc-root`），`hooks/` 同时提供已防死循环、输出重定向至 `stderr` 的原生 Hook 范例。
+  - `install-hook` & `install-harness-hooks` & `guard`：`install-hook` 一键安装跨所有 Harness 通用的 Git `pre-commit` 钩子；`install-harness-hooks` 一键非破坏性安装 **Antigravity（`.agents/hooks.json`）与 Claude Code（`.claude/settings.json`）引擎级硬守卫（`guard`）**——物理解决压缩后失忆不读 Skill（`CHECKPOINT`/`compact` 自动重注 + `PreToolUse` 硬阻断）、子 Agent 不看 Skill（自动焊死规范路径与角色铁律）以及编排模式总包越权改业务码。
 
-### 5. 双层渐进披露 + 11 场景行为验证集
+### 5. 双层渐进披露 + 12 场景行为验证集
 - `SKILL.md`（判定层）只定义第零步负向预过滤、关卡标准与阻塞铁律；执行细节、模板与决策表全部下沉到 `references/`，从机制上要求 AI 先读子流程再开工。
-- `evals/` 提供 **11 个**端到端行为验证场景，覆盖触发过滤、标准全链路、Hotfix、双视角审查、外部项目降级、跨会话接力、多 Agent 协同、权威层级与反 Goodhart 设计，以及 `qualityGates`/`scopeLimits` 门禁验收。
+- `evals/` 提供 **12 个**端到端行为验证场景，覆盖触发过滤、标准全链路、Hotfix、双视角审查、外部项目降级、跨会话接力、统领编排与单包节律、权威层级与反 Goodhart 设计、`qualityGates`/`scopeLimits` 门禁验收，以及防偷懒冻结盲验与引擎级硬 Hook 守卫。
 
 ---
 
@@ -71,10 +71,10 @@ godkey-skill/
 ├── README_EN.md                  # English README
 ├── zh/                           # 中文版独立完整 Skill（可直接安装此目录）
 │   ├── SKILL.md                  # 判定层：第零步预过滤 + 前置审计 + 运行模式 + 6 关标准 + 阻塞铁律
-│   ├── references/               # 开发流程 / 代码审查 / 测试流程 / 文档与变更体系
-│   ├── scripts/                  # godkey_gate.py + 真实 Git 集成回归测试套件
-│   ├── hooks/                    # Git pre-commit 与多 Harness Hook 接入指南
-│   ├── evals/                    # 11 场景行为验证集
+│   ├── references/               # 开发流程 / 统领编排模式 / 代码审查 / 测试流程 / 文档与变更体系
+│   ├── scripts/                  # godkey_gate.py + _gate_quality.py + _gate_guard.py + 回归测试套件
+│   ├── hooks/                    # Git pre-commit 与 Antigravity / Claude Code 引擎硬守卫示例与指南
+│   ├── evals/                    # 12 场景行为验证集
 │   └── assets/templates/         # full / lite / change-package 模板（含 .godkey.json 协议）
 └── en/                           # English self-contained Skill（1:1 完整英文对等版）
     ├── SKILL.md
@@ -127,6 +127,9 @@ python zh/scripts/godkey_gate.py archive 用户导出Excel --project-root <项�
 
 # 安装跨 Harness Git pre-commit 钩子
 python zh/scripts/godkey_gate.py install-hook --project-root <项目路径>
+
+# 一键安装 Antigravity / Claude Code 引擎级硬守卫（防压缩失忆 + 防子 Agent 不看 Skill）
+python zh/scripts/godkey_gate.py install-harness-hooks --harness all --project-root <项目路径>
 ```
 
 ### 3. 运行脚本自测

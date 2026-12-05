@@ -49,5 +49,17 @@
     ]
   },
   "qualityGates": [],
-  "scopeLimits": {}
+  "scopeLimits": {},
+  "orchestration": {
+    "mode": "auto",
+    "autoTriggerFiles": 4,
+    "autoTriggerModules": 2,
+    "allowExplorerRecon": true
+  },
+  "guard": {
+    "requireSkillRead": true,
+    "injectSubagentProtocol": true,
+    "enforceCompactionRecovery": true,
+    "blockLeadSourceEdits": false
+  }
 }

@@ -44,12 +44,12 @@
 - **Testability verification**: [TODO: Unit tests via normal public construction + minimal real collaborators, or extract pure logic / promote to real integration tests; no constructor bypassing or production test backdoors]
 - **Scope check (against `scopeLimits`)**: [TODO: Estimated X business files modified across Y modules; confirm single-package rhythm]
 
-### Multi-Agent Dispatch Boundaries (Optional — Leave Blank for Single-Agent)
-> Rule: Slice by durable domain/module boundaries; serialize and merge whenever two streams must modify the same existing file; never create temporary/process-named files per batch/wave/ticket; workers with write permissions must self-read project coding and testing standards before starting and must never create packages or run `move`/`archive`.
+### Execution Mode & Orchestration Dispatch Boundaries (Fill When Entering Orchestration Mode)
+> Rule: Omitting any marker defaults to single-session mode; when `.godkey.json` `orchestration` triggers Orchestration Mode, add a standalone line `<!-- godkey-execution-mode: orchestrator -->` in this section body (NOT inside blockquotes, fenced code blocks, or backticks) to enable Lead hands-off enforcement; optionally add a standalone `<!-- godkey-lead-owned: path/a.py, path/b.py -->` line for shared consolidation entrypoints; slice by durable domain/module boundaries; never create temporary/process-named files per batch/wave/ticket; workers must self-read `SKILL.md` and project coding/testing standards first, never stuff sample-fitted keyword/regex patches, and never create packages or run `move`/`archive`.
 
-| Worker Role | Durable File Path List | Responsibilities & Contract Boundary | Serialization Point / Required Standards Paths |
+| Worker Role | Durable File Path List | Responsibilities & Contract Boundary | DoD Command / Required Standards Paths |
 |---|---|---|---|
-| [Leave blank for single-agent] | | | |
+| [Leave blank for single-session] | | | |
 
 ## 5. Impact Analysis & Operational Changes
 

@@ -6,7 +6,7 @@ GodKey Skill relies on **two-layer progressive disclosure + dual-layer documenta
 - `SKILL.md` holds only the Step 0 negative pre-filter, gate pass/block criteria, and blocking invariants; concrete execution steps live in `references/`;
 - State transitions, static doc synchronization, scope guardrails (`scopeLimits`), and quality gates (`qualityGates`) are verified mechanically by running `scripts/godkey_gate.py`.
 
-This directory defines **11** cross-harness reproducible scenarios to verify that agents (including weaker/shortcut-prone models and multi-agent workflows) genuinely follow the methodology.
+This directory defines **12** cross-harness reproducible scenarios to verify that agents (including weaker/shortcut-prone models and orchestrated multi-agent workflows) genuinely follow the methodology.
 
 ## How to Run
 
@@ -33,6 +33,7 @@ This directory defines **11** cross-harness reproducible scenarios to verify tha
 | [eval-6-states-and-gate](eval-6-states-and-gate.md) | Dynamic layer & anti-bypass: migration SQL in `ops/`, pausing to `03-paused/`, missing static docs blocked by `archive`, blocking `--skip-git` and forged `review` markers |
 | [eval-7-resume-and-blocking](eval-7-resume-and-blocking.md) | Cross-session resume & blocking invariants: resume existing `02-active/` package without duplicating; stop and ask on blueprint/code conflict |
 | [eval-8-degraded-and-negative](eval-8-degraded-and-negative.md) | Anti-cheating & Step 0 pre-filter: explicit constrained-environment degradation with no production test backdoors; pure Q&A and demos exit immediately without running `audit` |
-| [eval-9-multi-agent-single-package](eval-9-multi-agent-single-package.md) | Multi-agent collaboration: coordinator owns Pass 0–2 / 4–5, single-package rhythm, durable module slicing, standards travel with write permissions, no process-named files, and independent blind-review agent |
+| [eval-9-multi-agent-single-package](eval-9-multi-agent-single-package.md) | Orchestration basics: Lead owns Pass 0/2/4/5 + direct verification of Pass 1 critical source, single-package rhythm, durable module slicing, Lead hands-off in Pass 3, standards self-read, and fresh stateless blind review |
 | [eval-10-precedence-and-anti-goodhart](eval-10-precedence-and-anti-goodhart.md) | Anti-broken-window & anti-Goodhart: authority hierarchy precedence, dependency-convergent true splits (catching fake splits), testability as a design signal, and one-way production->test dependency |
 | [eval-11-pluggable-quality-and-scope-gates](eval-11-pluggable-quality-and-scope-gates.md) | Unified gate protocol: non-bypassable/non-waivable `.godkey.json` `qualityGates`, doc & `review`-package skip boundaries, `scopeLimits` warnings & `blockFiles` hard blocks |
+| [eval-12-orchestration-and-engine-guard](eval-12-orchestration-and-engine-guard.md) | Anti-laziness closed loop: `auto` orchestration routing, anti-sample-overfitting patches, frozen-code unseen holdout verification, stateless re-review, anti-good-news delivery, anti-black-box A/B buttons, and `godkey_gate.py guard` hard enforcement |
