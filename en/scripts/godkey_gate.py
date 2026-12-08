@@ -1055,7 +1055,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print(f"  hotfix-log.md: {'present' if hotfix_file.is_file() else 'MISSING'}")
     for line in format_quality_config_summary(cfg):
         print(line)
-    for line in format_orchestration_config_summary(cfg):
+    for line in format_orchestration_config_summary(cfg, project_root=project_root, doc_root=doc_root):
         print(line)
     return 0
 

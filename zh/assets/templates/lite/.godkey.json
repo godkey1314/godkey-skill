@@ -51,9 +51,9 @@
   "qualityGates": [],
   "scopeLimits": {},
   "orchestration": {
-    "mode": "auto",
-    "autoTriggerFiles": 4,
-    "autoTriggerModules": 2,
+    "mode": "single",
+    "autoTriggerFiles": 12,
+    "autoTriggerModules": 3,
     "allowExplorerRecon": true
   },
   "guard": {

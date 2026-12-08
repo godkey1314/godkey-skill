@@ -8,10 +8,10 @@ Applies to: new features, bug fixes, refactors, module additions, and architectu
 
 ## Global Lock: Execute Pass 0 -> Pass 5 in order without skipping mandatory gates.
 
-> **Role Boundaries & `auto` Orchestration Rule (see [Orchestration Mode](orchestration-mode.md))**:
-> - **User is the true decision-maker; the main session is the Engineering Lead / Orchestrator**: Lead directly owns Pass 0, Pass 2 planning/slicing, Pass 4 real `git diff` verification, and Pass 5 gate archiving; broad cross-module Pass 1 recon may use a read-only `Explorer` to filter noise, provided **Lead directly `read_file`s all direct-change files and core base/interface contracts**;
-> - **`auto` Orchestration routing**: When Pass 1 recon hits `.godkey.json` `orchestration` thresholds (default `>= 4` business files or `>= 2` modules), involves rule/parser/algorithm/core refactors, or the user opts in, enter Orchestration Mode — **Lead MUST NOT directly edit business source or debug in Pass 3**; dispatch isolated `Worker`s (who must self-read project standards & `SKILL.md` and never run `new`/`move`/`archive`); harnesses without subagents degrade gracefully to copy-paste fresh-session handoff briefs;
-> - **Decision communication discipline**: Own internal engineering trade-offs directly; when a real business/scope/risk decision genuinely needs user sign-off, clearly state why, what actually happens after choosing (including trade-offs), and the Lead's default recommendation — never toss black-box A/B buttons.
+> **Execution Mode Rule (see [Orchestration Mode](orchestration-mode.md))**:
+> - **Single-session first (`orchestration.mode = "single"` by default)**: Routine features run directly through Pass 0–3 in one execution flow, followed by **one** independent read-only blind review in Pass 4 — never shatter normal cross-file edits into cold-start Workers;
+> - **Opt-in orchestration**: Enter Orchestration Mode only when the user opts in or genuinely independent large modules benefit from parallelism (`auto` default threshold: `>= 12` business files and `>= 3` modules). Major slices go to Workers (who must read `SKILL.md` + all required standards first, push back if the plan violates explicit standards, and be reused via warm context for rework); Lead may polish minor wrap-up fixes directly;
+> - **Compaction stop-loss & decision communication**: Own internal engineering defaults; explain why + consequences + default recommendation whenever user sign-off is truly needed (never toss black-box A/B buttons); advise starting a fresh session after finishing a package or repeated compactions.
 
 ---
 
@@ -87,9 +87,9 @@ Based on the real recon above and `.godkey.json` `scopeLimits`:
   3. No changes to public API contracts, DB schema, dependencies, architectural layers, or **deployment config / env vars**;
   4. Not part of an ongoing multi-iteration package in `02-active/`.
   -> Skip Pass 2 package creation, proceed to Pass 3, and finish via `hotfix-log.md`.
-- **Standard Feature Package Path**: Fails any criterion above (cross-file edits, new feature, refactor, architecture/DB/API/deployment change) -> must execute Pass 2, and simultaneously decide the execution mode against `.godkey.json` `orchestration` (see [Orchestration Mode](orchestration-mode.md)):
-  - Single module and `< autoTriggerFiles` (default `< 4`) business files with no rule/parser/complex-chain risk -> **Single-Session Fast Path**;
-  - Reaches `autoTriggerFiles` (default `4`) or `autoTriggerModules` (default `2`), touches rule/parser/algorithm/core refactors, or enabled by user/config -> **Enter Orchestration Mode** (Lead stays out of Pass 3 business coding; dispatch isolated Workers and run frozen stateless blind review).
+- **Standard Feature Package Path**: Fails any criterion above (cross-file edits, new feature, refactor, architecture/DB/API/deployment change) -> must execute Pass 2, and check `.godkey.json` `orchestration` (see [Orchestration Mode](orchestration-mode.md)):
+  - Default (`mode: "single"`) or below large-parallel threshold -> **Single-Session Execution + 1 Blind Review in Pass 4**;
+  - User opt-in, `mode: "orchestrator"`, or `mode: "auto"` reaching large parallel thresholds (default `>= 12` business files and `>= 3` modules) -> **Orchestration Mode** (parallel Workers on disjoint large modules; warm-context rework).
 
 ---
 
@@ -129,18 +129,14 @@ What does this code do?
 | Layer skipping | Interface calls data layer directly | Route through business layer |
 | Inline heavy compute | Business/data layer embeds complex calculation | Extract to capability layer |
 
-### 3. Dependency Convergence & Testability Check (Anti-Goodhart Design Gate)
-Verify two conditions before finalizing the plan:
-1. **Dependency-convergent true split**: When splitting a large module/file, confirm each new subunit has **cohesive responsibility, genuinely fewer external dependencies, and independent constructability/comprehension**. Slicing the same tightly coupled state and dependencies across multiple files via language syntax (e.g., mixins, partial extensions, stateless forwarding shells) purely to lower line counts is a **fake split** and is forbidden.
-2. **Testability as a design signal**: Confirm every new/refactored unit can be unit-tested via **normal public construction and minimal real collaborators**. If testing requires bypassing constructors, suppressing type/lint checks, or hand-rolling in-memory fakes for underlying storage/frameworks, redesign right here in Pass 2 using one of two paths: ① extract a pure business logic unit; ② promote verification to the real integration test layer.
+### 3. Domain Ownership, Dependency Convergence & Testability Check (Anti-Drift & Anti-Goodhart Gate)
+Verify three conditions before finalizing the plan:
+1. **Domain ownership & single source of truth**: Confirm the true owning domain/module for every new capability and dataset — **never hardcode another domain's master data**, and **never port temporary prototype/experiment layouts directly into production**;
+2. **Dependency-convergent true split**: When splitting large modules/files, confirm each subunit has cohesive responsibility, genuinely reduced external dependencies, and independent construction/comprehension — syntax-only **fake splits** are forbidden;
+3. **Testability as a design signal**: Confirm every unit can be unit-tested via normal public construction and minimal real collaborators; otherwise extract pure business logic or promote to real integration tests right here in Pass 2.
 
-### 4. Orchestration Dispatch Boundary Contract (Fill When Entering Orchestration Mode or Parallel Execution)
-When Pass 1 routes into [Orchestration Mode](orchestration-mode.md) or splits Pass 3 across parallel workers, declare mode markers and dispatch boundaries explicitly in `01-plan.md`:
-- **Mode & lead-owned merge markers**: Write `<!-- godkey-execution-mode: orchestrator -->` on its own line in `01-plan.md` (enabling the engine hook guardrail against Lead editing business source); list any truly indivisible shared merge entrypoints via `<!-- godkey-lead-owned: path/to/shared.ext -->`;
-- **Slice by durable domain/module boundaries**: Each worker owns a clear, non-overlapping list of durable file paths, responsibilities, and interface contracts;
-- **No temporary / process-named files**: Never create temporary or process-named code/test files named after batches, waves, ticket IDs, or packages just to avoid parallel write conflicts;
-- **Serialize shared files**: Whenever two streams must touch the same existing file (e.g., shared router registry, shared config entrypoint), serialize and merge or declare it in `godkey-lead-owned` for Lead consolidation;
-- **Mandatory self-read & anti-sample-patching**: Use the standard dispatch brief templates in [Orchestration Mode](orchestration-mode.md), listing `SKILL.md`, project core coding/testing standards paths, and DoD commands; require workers to stop and escalate uncovered root causes rather than stuffing sample-fitted keyword/regex patches.
+### 4. Orchestration Dispatch Boundary Contract (Only When Multi-Worker Parallelism Is Used)
+Only when entering [Orchestration Mode](orchestration-mode.md) for genuinely parallel independent modules, write `<!-- godkey-execution-mode: orchestrator -->` and a non-overlapping durable-module whitelist in `01-plan.md` (serialize shared files or declare `<!-- godkey-lead-owned: path -->`), use the standard dispatch templates requiring Workers to read `SKILL.md` + all required standards and push back on plan-vs-standards conflicts, and forbid temporary process-named files.
 
 ### 5. Write Plan to Disk
 Complete `01-plan.md` (objectives, blueprint alignment, recon summary, layered change table, dependency convergence & testability check, impact & ops changes, testing focus, and optional dispatch boundaries) and record the Pre-Change Behavior Snapshot in `02-progress.md`.
@@ -152,8 +148,8 @@ If created in `01-draft/`, wait for user approval and run `python <skill-path>/s
 
 **Goal**: Execute strictly to plan and authority hierarchy, keep code and diffs clean, and contain all dynamic operational assets.
 
-1. **Respect planned boundaries & orchestration isolation**: Edit only files listed in the Pass 2 change table; in Orchestration Mode, the Lead MUST NOT directly edit business source or debug in Pass 3; if scope must expand, update `01-plan.md` and notify the user first (workers report to the Lead — never edit outside assigned paths).
-2. **Follow authority hierarchy & anti-sample-overfitting rule**: Align only with **compliant pattern references** verified in Pass 1; when encountering legacy broken windows, write new code per explicit project standards — never copy broken windows; **never stuff sample-fitted keyword lists, ad-hoc regexes, or stacked patches to turn known failing fixtures green** (escalate uncovered root causes to Pass 2 first-principles redesign).
+1. **Respect planned boundaries & pragmatic orchestration**: Edit only files in the Pass 2 change table; in Orchestration Mode, delegate major slices to Workers while allowing Lead to directly polish small integration/review wrap-up fixes (unless `guard.blockLeadSourceEdits` is explicitly enabled); update `01-plan.md` before expanding scope (Workers must stop and push back if the plan itself violates explicit standards).
+2. **Follow authority hierarchy, anti-prototype-porting & anti-sample-patching**: Align only with compliant patterns; never copy broken windows; **never port temporary prototype/experiment structures directly into production, and never stuff sample-fitted keyword/regex patches** (escalate uncovered root causes back to Pass 2 redesign).
 3. **Minimal localized edit hygiene**: Make minimal, surgical edits to existing files; never rewrite entire existing files unnecessarily or mix in unrelated formatting churn (which pollutes `git diff` and impairs blind review).
 4. **Dependency-convergent true splits & durable module placement**: Name and place new files by durable domain/module boundaries with cohesive responsibilities and converged dependencies; never fake-split or create temporary/process-named code or test files per task/batch/wave/ticket.
 5. **One-way Production -> Test dependency**: Never plant null-checks, type probes, `if TESTING` switches, or relaxed validation branches in production code to accommodate test doubles.
@@ -170,12 +166,12 @@ If created in `01-draft/`, wait for user approval and run `python <skill-path>/s
 
 **Goal**: Break implementer confirmation bias and athlete-as-referee fixture gaming using **Code Freeze + stateless orthogonal dual-lens review + independent unseen holdout verification + anti-good-news delivery**.
 
-1. **Mandatory Code Freeze + Orthogonal Dual-Lens Review Loop** (see [Code Review](code-review.md) and [Orchestration Mode](orchestration-mode.md)):
-   - **Code Freeze**: Zero edits or ad-hoc patches during review and verification — expose all real defects in one honest pass first;
-   - **Lens A · Implementation Correctness & Contract Review (Lead Context-Aware)**: Lead verifies real `git diff` against `01-plan.md` and blueprints for business rules, state machines, boundaries, external contracts, and security (never trusting Worker verbal summaries);
-   - **Lens B · Fresh Stateless Blind Diff Hygiene Review (Detached from Implementation Context)**: Inspect strictly from real `git diff`, complete list of added/modified files (including tests), and project standards — never feeding implementation chat history, author excuses, or "all green — verify these 5 items" scorecards (in orchestration setups, run by a physically read-only independent blind reviewer, spawning a **brand-new clean context** after major fixes); actively hunt for **sample-overfitting keyword/regex patches**, fake splits, broken-window copying, test cheating, and production backdoors;
-   - **Pattern spread & rework loop**: Sweep sibling files for every discovered defect pattern (separating current-round must-fix defects from legacy debt to log); cite concrete evidence; send current-round violations back to Workers to fix (Lead never hand-patches) -> re-freeze and verify in a **fresh** blind context until zero remain (max 3 rounds; escalate if exceeded);
-   - **Anti-good-news persistence**: Write conclusions into `04-review.md` **residual defects & uncovered blind spots FIRST, verified highlights LAST**; never declare `0 P0/P1/P2` or enter Pass 5 archive while known own design defects remain (even disguised as "future follow-ups").
+1. **Mandatory Code Freeze + 1 Full Blind Review + Incremental Diff Re-Check** (see [Code Review](code-review.md) and [Orchestration Mode](orchestration-mode.md)):
+   - **Code Freeze**: Zero edits or ad-hoc patches during review and verification — surface all real defects in one pass;
+   - **Lens A (Context-Aware)**: Verify real `git diff` against `01-plan.md` and blueprints for rules, domain ownership, boundaries, contracts, and security;
+   - **Lens B (1 Context-Free Full Read-Only Blind Review)**: Pass ONLY real `git diff`, complete modified/added file list (incl. tests), and project standards paths — **never pass chat history, author excuses, or priming "focus only on these items" checklists**;
+   - **Severity triage & incremental re-check**: After pattern spread, **only P0/P1 block approval** (P2/P3 and minor polish never trigger another full-repo blind review); in Orchestration Mode, **reuse warm Worker contexts** for fixes and verify only the **incremental fix `git diff`** unless architecture changed (**hard cap: 2 rounds**; escalate if exceeded);
+   - **Anti-good-news persistence**: Write `04-review.md` **residual defects & uncovered blind spots FIRST, highlights LAST**; never declare `0 P0/P1/P2` or archive while known own design defects remain.
 2. **Anti-Goodhart Testing & Independent Unseen Holdout Verification**:
    - Follow [Testing Workflow](testing-workflow.md) to verify real chains and observable business behavior; for rule/parser/algorithm/data-pipeline work, execute independent frozen-code verification against **zero-overlap unseen real samples or adversarial edge cases** (never rely solely on implementer-fitted fixture JSON), and record results in `03-test.md`.
 

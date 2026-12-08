@@ -39,13 +39,14 @@
 |---|---|---|---|
 | [TODO] | add/modify/delete | interface/service/data/capability | [summary] |
 
-### Dependency Convergence & Testability Check
+### Domain Ownership, Dependency Convergence & Testability Check
+- **Domain ownership & single source of truth**: [TODO: Authoritative domain boundaries for new data/tables/rules; never hardcode another domain's master data or port temporary prototype/experiment layouts directly into production]
 - **Dependency convergence (Anti-Fake-Split)**: [TODO: If splitting modules, state cohesion and external dependency convergence of each subunit; otherwise write "No large-module split"]
 - **Testability verification**: [TODO: Unit tests via normal public construction + minimal real collaborators, or extract pure logic / promote to real integration tests; no constructor bypassing or production test backdoors]
 - **Scope check (against `scopeLimits`)**: [TODO: Estimated X business files modified across Y modules; confirm single-package rhythm]
 
-### Execution Mode & Orchestration Dispatch Boundaries (Fill When Entering Orchestration Mode)
-> Rule: Omitting any marker defaults to single-session mode; when `.godkey.json` `orchestration` triggers Orchestration Mode, add a standalone line `<!-- godkey-execution-mode: orchestrator -->` in this section body (NOT inside blockquotes, fenced code blocks, or backticks) to enable Lead hands-off enforcement; optionally add a standalone `<!-- godkey-lead-owned: path/a.py, path/b.py -->` line for shared consolidation entrypoints; slice by durable domain/module boundaries; never create temporary/process-named files per batch/wave/ticket; workers must self-read `SKILL.md` and project coding/testing standards first, never stuff sample-fitted keyword/regex patches, and never create packages or run `move`/`archive`.
+### Execution Mode & Orchestration Dispatch Boundaries (Fill Only When Parallelizing Across Workers)
+> Rule: Single-session mode is the default (no marker needed). Only when entering Orchestration Mode for genuinely independent parallel slices, add a standalone line `<!-- godkey-execution-mode: orchestrator -->` in this section body (NOT inside blockquotes, fenced code blocks, or backticks; locks Lead edits outside `godkey-lead-owned` when `guard.blockLeadSourceEdits` is `"orchestrator"`). Optionally add a standalone `<!-- godkey-lead-owned: path/a.py, path/b.py -->` line for shared consolidation entrypoints. Slice by durable domain/module boundaries; never create temporary/process-named files per batch/wave/ticket; workers must self-read `SKILL.md` and all required project standards first, push back if the plan itself violates explicit standards, be reused via warm context for rework, never stuff sample-fitted keyword/regex patches, and never create packages or run `move`/`archive`.
 
 | Worker Role | Durable File Path List | Responsibilities & Contract Boundary | DoD Command / Required Standards Paths |
 |---|---|---|---|

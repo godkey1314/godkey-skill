@@ -1,33 +1,33 @@
-# Orchestration Mode (Lead + Context-Isolated Subagents)
+# Orchestration Mode (Opt-In Parallelism + Isolated Blind Review)
 
-Applies to: mid-to-large features, cross-module refactors, rule/parser/algorithm/data-pipeline work, full-stack changes, or any task where the user explicitly enables anti-laziness orchestration.
+Applies to: large tasks with genuinely independent modules worth parallelizing, or any task where the user explicitly enables multi-agent collaboration.
 
-> **Core Principle**: Running Pass 0 through Pass 5 inside a single context window causes context rot, compaction amnesia, goal drift, sample-fitted patching, and athlete-as-referee self-rubber-stamping. Orchestration Mode eliminates these failure modes structurally via **physical context isolation + code-freeze blind verification + engine-level hard hooks**.
-
----
-
-## 1. Roles & Hard Boundaries (Naming & Accountability)
-
-| Role | True Standing | Context Shape | Hard Red Line |
-|---|---|---|---|
-| **User** | **Final Decision-Maker / True Owner** | Owns business goals & final sign-off | AI must never compress internal engineering trade-offs into black-box A/B buttons tossed at the user |
-| **Lead / Orchestrator** | User's **engineering lead & general contractor** (main session) | **Lightweight context throughout** (goals, standards constraints, plan, dispatch table, real diff verification & gate outputs only) | Once in Orchestration Mode, **Lead MUST NOT edit business source code or debug in Pass 3** (except explicitly declared shared merge files); never trust verbal subagent claims |
-| **Explorer** | Read-only broad codebase recon subagent | Short-lived isolated read-only context | Physically read-only; never edit files or fabricate unread code; must return exact `file:line` evidence |
-| **Worker** | Implementation subagent sliced by durable module | Short-lived isolated clean context | **MUST read project standards & `SKILL.md` itself before first edit**; never run `new`/`move`/`archive`; **never stuff sample-fitted keyword/regex patches** — stop and escalate design gaps to Lead |
-| **Independent Blind Reviewer / Verifier** | Detached referee | **Brand-new stateless read-only context per round** | **Physically read-only under Code Freeze**; never fed implementation excuses or "all green — verify these 5 fixes" scorecards; never patch while verifying; **report residual defects & blind spots FIRST** |
+> **Core Principle (Anti-Over-Orchestration)**: 90% of day-to-day tasks should stay on the **single-session fast path (`mode: "single"`) + one independent read-only blind review** in Pass 4. Never shatter small or tightly coupled work into cold-start Workers, and never stack a Lead-cannot-edit wrapper on top of a harness that already separates planning and execution models.
 
 ---
 
-## 2. `auto` Routing Policy (Lightweight for Small Edits, Isolated for Heavy Work)
+## 1. Roles & Pragmatic Boundaries
 
-After **Pass 1 codebase recon** reveals the true blast radius, the Lead routes per `.godkey.json` `orchestration`:
+| Role | Standing | Hard Red Line |
+|---|---|---|
+| **User** | Final decision-maker / owner | Never compress internal engineering trade-offs into bare black-box A/B buttons |
+| **Lead** | Design gatekeeper, slicer & gate owner | Delegate major parallel slices to Workers, while directly handling minor integration/review polish (unless `guard.blockLeadSourceEdits` is explicitly enabled); verify real `git diff`, never verbal claims |
+| **Explorer** | Optional read-only broad recon | Physically read-only; never finalize architecture; cite exact `file:line` |
+| **Worker** | Module-sliced isolated implementer | Must read `SKILL.md` and ALL required project standards first; never run `new`/`move`/`archive`; **MUST stop and push back if the plan itself violates explicit standards**; reuse warm context for rework |
+| **Blind Reviewer** | Detached read-only referee | Physically read-only under Code Freeze for **one** full blind audit; never fed author excuses or priming "focus only on these items" checklists; only P0/P1 block approval |
+
+---
+
+## 2. Routing Policy (Single-Session First, Opt-In Parallelism)
+
+Configured under `.godkey.json` `orchestration` (default `"single"`):
 
 ```json
 {
   "orchestration": {
-    "mode": "auto",
-    "autoTriggerFiles": 4,
-    "autoTriggerModules": 2,
+    "mode": "single",
+    "autoTriggerFiles": 12,
+    "autoTriggerModules": 3,
     "allowExplorerRecon": true
   }
 }
@@ -35,57 +35,39 @@ After **Pass 1 codebase recon** reveals the true blast radius, the Lead routes p
 
 | Condition | Execution Mode | Notes |
 |---|---|---|
-| Hotfix, or Pass 1 confirms `< autoTriggerFiles` (default `< 4`) business files, single module, and no rule/parser/complex-chain risk | **Single-Session Fast Path** | Keeps small tasks nimble while keeping full Pass 0–5 & gate rigor |
-| Any of: ① user explicitly enables orchestration; ② `orchestration.mode == "orchestrator"`; ③ estimated changes hit `>= autoTriggerFiles` (default `4`) or `>= autoTriggerModules` (default `2`); ④ rule/parser/algorithm/data-pipeline/core architecture refactor | **Enter Orchestration Mode** | Write `<!-- godkey-execution-mode: orchestrator -->` into `01-plan.md` and run isolated subagent workflow |
-| `orchestration.mode == "single"` (without explicit user override) | **Single-Session Mode** | Disables automatic splitting; anti-sample-patch, code-freeze blind verification, and anti-good-news rules still apply |
+| Default (`mode == "single"`, without explicit user opt-in) | **Single-Session + 1 Blind Review** | Main/execution flow handles Pass 0–3 directly, followed by 1 independent read-only blind review in Pass 4 — zero unnecessary cold-start tax |
+| User opts in, `mode == "orchestrator"`, or `mode == "auto"` hitting large-scale parallel thresholds (default `>= 12` business files and `>= 3` modules) | **Orchestration Mode** | Write `<!-- godkey-execution-mode: orchestrator -->` in `01-plan.md` and parallelize genuinely independent module slices |
 
 ---
 
-## 3. Pass 0 -> Pass 5 Protocol Under Orchestration Mode
+## 3. High-Signal, Low-Waste Protocol
 
-### Pass 0: Lead Locks Blueprints, Standards & Authority Hierarchy
-- Lead runs `godkey_gate.py audit`, reads project static standards, architecture, framework version constraints, and active packages, outputting a concrete constraint checklist.
+### Pass 0–2: Upstream Alignment (Stop Flawed Plans Before Coding)
+- Read all required project standards (aligning with `.godkey.json` `guard.requiredStandards` when set) and verified framework constraints; broad Pass 1 recon may use a read-only `Explorer`, but **Lead MUST directly `read_file` all direct-change files and core base/interface contracts**.
+- Keep **single-package rhythm**; before finalizing `01-plan.md`, perform a **domain-ownership & single-source-of-truth check** — never hardcode another domain's master data and never port temporary prototype/experiment layouts directly into production.
+- When `guard.blockLeadSourceEdits` is set to `"orchestrator"` or `true`, declare `<!-- godkey-execution-mode: orchestrator -->` and any shared merge files (`<!-- godkey-lead-owned: path -->`) on standalone lines in `01-plan.md`.
 
-### Pass 1: Broad Explorer Recon + Lead Direct Verification of Critical Code
-- **Small/medium scope (estimated <= 8 files)**: Lead reads directly.
-- **Broad cross-module recon (`allowExplorerRecon=true`)**:
-  1. Lead dispatches a read-only `Explorer` subagent to trace call chains, sibling patterns, and legacy broken windows, keeping 80% of exploratory noise out of Lead's context;
-  2. **Anti-blind-trust rule**: Once `Explorer` returns the 4-part inventory with exact `file:line` citations, **Lead MUST personally `read_file` all direct-change target files and core base classes / interface contracts** before planning in Pass 2 — never design from summaries alone.
+### Pass 3: Parallel Implementation, Pushback & Warm-Context Rework
+- **Read every required standard**: Workers must read `SKILL.md` and all role-required standards before their first edit (enforced mechanically by `PreToolUse`).
+- **Mandatory Worker pushback**: If the dispatch plan violates explicit project standards, copies cross-domain master data, or misses real root causes, **STOP immediately and escalate with rule citations to Lead for redesign** — never blindly implement a bad plan or stuff sample-fitted keyword/regex patches.
+- **Warm-context rework (eliminate cold-start tax)**: When fixing review or integration issues in the same module, **continue the original Worker session (e.g., via `send_message`)** instead of spawning brand-new cold-start fix Workers that re-read dozens of files; open a new Worker only if the original context compacted/drifted or the module is being redesigned.
+- **Direct wrap-up polish**: Minor post-review/integration fixes (a few lines) may be consolidated directly by the Lead and verified via diff + gate rather than spawning cold-start Workers for 3-line tweaks.
 
-### Pass 2: Single-Package Plan & Dispatch Contract (Disk as Bus)
-- Strictly maintain **single-package rhythm** (one independently verifiable requirement = one package; never split per worker).
-- Declare standalone markers in `01-plan.md` (read by engine-level hard hooks):
-  ```markdown
-  <!-- godkey-execution-mode: orchestrator -->
-  <!-- godkey-lead-owned: src/routes/registry.py -->
-  ```
-  *(Only truly indivisible shared merge entrypoints belong in `godkey-lead-owned`; omit if none.)*
-- Slice Workers by **durable domain/module boundaries** with non-overlapping file whitelists; serialize shared files or declare them in `godkey-lead-owned`.
+### Pass 4: Code Freeze + 1 Full Blind Review + Incremental Diff Re-Check
+1. **Mandatory Code Freeze**: Zero edits or ad-hoc patches during review and verification.
+2. **Lens A (Lead verification)**: Verify real `git diff` against `01-plan.md`, domain boundaries, contracts, and `ops/` assets.
+3. **Lens B (1 context-free full blind review)**:
+   - Dispatch **one** physically read-only, brand-new stateless blind reviewer;
+   - **Zero contamination or priming**: Pass ONLY real `git diff`, complete modified/added file list (incl. tests), and project standards paths — **NEVER** pass implementation chat history, author excuses, scorecards, or a priming "focus only on these 4 items" checklist.
+4. **Severity triage & incremental re-check (end 3–5 round full-repo loops)**:
+   - **Only P0 / P1 block approval**; P2/P3 are folded into current cleanup or logged without triggering another full-repo blind review;
+   - After P0/P1 fixes, unless architecture was overturned, **re-check only the incremental fix `git diff` and impacted boundaries** rather than re-reading 150+ files from scratch; **hard cap: 2 review rounds** (escalate if exceeded).
+5. **Independent unseen holdout verification**: For rules, parsers, algorithms, and data pipelines, run one frozen-code check against zero-overlap unseen samples or adversarial edge cases, separating own design defects from upstream physical limits.
 
-### Pass 3: Context-Isolated Implementation & Anti-Sample-Overfitting Rule
-- **Lead hands-off rule**: Lead MUST NOT directly edit business source files or enter multi-turn debug loops in Pass 3; all module slices and targeted debugging run in isolated `Worker` contexts.
-- **Standards travel with write permissions**: Every Worker MUST directly read project core coding/testing standards and `SKILL.md` via `read_file` before writing its first line (hard-enforced by `PreToolUse` when engine hooks are installed).
-- **Anti-sample-overfitting-patch rule**:
-  - Never stuff domain keyword lists, sample-fitted regexes, magic blacklists, or ad-hoc patches into parser/rule/business code merely to turn known failing fixtures green;
-  - If a Worker hits a real root cause or edge case uncovered by the plan, **STOP immediately and escalate with evidence to the Lead** so the design is fixed from first principles in Pass 2 — never hide design gaps behind stacked patches.
-
-### Pass 4: Code Freeze + Fresh Stateless Blind Review + Independent Holdout Verification
-1. **Mandatory Code Freeze**: Once all Workers report back and Lead inspects real `git diff`, **freeze the code** — zero edits or patches while reviewing or verifying.
-2. **Lens A (Lead context-aware audit)**: Lead checks real `git diff` against `01-plan.md`, blueprints, contracts, security boundaries, and `ops/` assets — never accepting Worker verbal summaries at face value.
-3. **Lens B (Fresh stateless blind reviewer subagent)**:
-   - Dispatch a **physically read-only, brand-new context** blind-review agent;
-   - **Zero context contamination**: Pass ONLY real `git diff`, complete list of added/modified files (including tests), and project standards paths; **NEVER** pass implementation chat history, author compromises, or "all green — please check off these 5 items" scorecards;
-   - **Stateless re-review rule**: After substantial fixes or rule refactors, **spawn a brand-new clean blind-review context** — never reuse a primed reviewer conversation as a checkbox rubber stamp.
-4. **Independent Unseen / Holdout Verification (Mandatory for rules, parsers, algorithms, data pipelines)**:
-   - Never treat an implementer-authored fixed fixture JSON as final proof;
-   - Under **Code Freeze**, run an independent read-only verification context against **zero-overlap unseen real samples or adversarial boundary cases**, surfacing **all discovered defects in one honest dump** (explicitly separating own design defects vs. upstream engine limitations) without patching mid-run.
-5. **Rework loop**: Any P0/P1 or design defect -> Lead updates `01-plan.md` root-cause design if needed -> re-dispatches `Worker` to fix (**Lead does not hand-patch**) -> re-freezes and spawns a **fresh** blind reviewer (max 3 rounds; escalate per blocking invariants if exceeded).
-
-### Pass 5: Anti-Good-News Delivery & Hard Gate Archiving
-- **Anti-good-news ordering**: Both chat delivery and `04-review.md` MUST present:
-  1. **Residual defects, concrete counterexamples, uncovered blind spots, and physical limitations FIRST** (never bury known own design defects inside "future production follow-ups");
-  2. **Never declare `0 P0/P1/P2` or run `godkey_gate.py archive` while known own design defects remain**;
-  3. **Verified highlights LAST**, followed by actual `godkey_gate.py check-sync` / `archive` `PASS` output run directly by the Lead.
+### Pass 5: Anti-Good-News Delivery, Compaction Stop-Loss & Gate Archive
+- Both chat delivery and `04-review.md` report **residual defects & uncovered blind spots FIRST, verified highlights LAST**; never declare `0 P0/P1/P2` or archive early while known own design defects remain.
+- Lead runs `godkey_gate.py check-sync` / `archive` and pastes actual `PASS` output.
+- **Compaction stop-loss**: After finishing an archived package or hitting repeated compactions in one session, proactively advise starting a fresh session instead of cramming another large feature into degraded context.
 
 ---
 
@@ -109,22 +91,21 @@ Mandatory Reads First (via read_file before first edit):
 3. <active-package/01-plan.md> (this slice's design & contracts)
 Allowed Write Whitelist: <durable module file paths>
 Forbidden Boundaries: Never touch files outside whitelist, static truth docs, or package state folders; never run `godkey_gate.py new/move/archive`; never create batch/wave/ticket process-named files.
-Hard Discipline: Never copy broken windows; never stuff sample-fitted keyword/regex patches; escalate design gaps to Lead immediately.
+Hard Discipline: Never copy broken windows; never port temporary prototype/experiment layouts directly into production; never stuff sample-fitted keyword/regex patches; STOP and push back with rule citations if the dispatch plan itself violates explicit standards or misses real root causes.
 Definition of Done (DoD): <targeted test / lint / typecheck commands>
 Required Handback: ① Modified file list; ② Residual risks, plan conflicts, or uncovered gaps (FIRST); ③ Actual executed commands and raw outputs.
 ```
 
-### Template 3: Fresh Stateless Blind Review Brief (Pass 4 Lens B)
+### Template 3: Single Full Blind Review Brief (Pass 4 Lens B — Objective Inputs Only, No Priming Checklists)
 ```text
 Role: Context-Free Independent Blind Reviewer (fresh stateless context, read-only)
-Baseline: <project coding & testing standards paths>, <code-review.md path>
-Objective Inputs ONLY (no author excuses or scorecards):
+Baseline: <required project standards paths>, <code-review.md path>
+Objective Inputs ONLY (no author excuses or "focus only on these items" priming checklists):
 - Git baseline range: <base_commit>..HEAD (including uncommitted working-tree diff)
 - Complete list of added/modified files (incl. tests): <file list>
-Audit Focus:
-1. Sample-overfitting keyword/regex patches, fake splits, test cheating, production test backdoors, copied broken windows;
-2. Layering, dependency convergence, concurrency & verified framework constraints, localized edit hygiene, and pattern spread.
-Hard Rules: Read-only (zero edits); report ALL P0/P1/P2/P3 defects (`file:line` + rule clause) and uncovered blind spots FIRST, compliant highlights LAST; return BLOCK on any open P0/P1.
+Hard Rules:
+1. Read-only (zero edits); audit domain ownership, single source of truth, anti-prototype porting, anti-sample-patching, dependency convergence, concurrency, and test purity independently against ALL required standards;
+2. Report ALL P0/P1/P2/P3 defects (`file:line` + rule clause) and uncovered blind spots FIRST, compliant highlights LAST; only P0/P1 block approval (`BLOCK`).
 ```
 
 ### Template 4: Frozen-Code Independent Blind Verification Brief (Pass 4 Verifier)
@@ -143,7 +124,7 @@ Required Output: ① Complete defect inventory (raw input, actual vs. expected o
 When the current harness does not support isolated subagents:
 - **Never fake isolation via single-context roleplay** ("I will now switch hats to blind reviewer") — shared context bias remains intact;
 - After writing `01-plan.md` in Pass 2, the Lead outputs a ready-to-paste self-contained **Worker Dispatch Brief** and pauses so the user can paste it into a clean fresh session;
-- At Pass 4, the Lead likewise emits a ready-to-paste **Fresh Blind Review / Frozen Verification Brief** for a clean session, then reconciles real `git diff` and runs `godkey_gate.py` in the Lead session.
+- At Pass 4, the Lead likewise emits a ready-to-paste **Single Full Blind Review / Frozen-Code Independent Verification Brief** for a clean session, then reconciles real `git diff` and runs `godkey_gate.py` in the Lead session.
 
 ---
 
@@ -157,7 +138,7 @@ python <skill-path>/scripts/godkey_gate.py install-harness-hooks --harness all -
 ```
 
 Powered by `godkey_gate.py guard` (active only in repos with `.godkey.json`; zero friction on pure reads or doc edits):
-1. **Compaction recovery injection**: Detects `CHECKPOINT` / `compact` boundaries and injects GodKey invariants + active package paths once per compaction;
-2. **Pre-edit hard block**: Blocks business source edits (`deny` / exit `2`) if `SKILL.md` / standards have not been read in the current window (or after the latest compaction);
-3. **Automatic subagent protocol injection**: Prepends mandatory standards paths and role invariants into non-browser/image subagent prompts (isolating blind reviewers from implementation context and locking read-only roles from editing source);
-4. **Lead hands-off guardrail**: Blocks Lead from directly editing non-`godkey-lead-owned` business source whenever an active package declares `<!-- godkey-execution-mode: orchestrator -->` (or `.godkey.json` sets `guard.blockLeadSourceEdits: true`).
+1. **Compaction recovery & stop-loss alert**: Detects `CHECKPOINT` / `compact` boundaries and injects GodKey invariants + active package paths once per compaction (adding a fresh-session stop-loss reminder after repeated compactions);
+2. **Per-file required standards hard block**: Blocks business source edits (`deny` / exit `2`) until `SKILL.md` AND every file configured in `.godkey.json` `guard.requiredStandards` for the active role have been read in the current window (or post-compaction), naming missing files explicitly;
+3. **Automatic subagent protocol injection (multi-workspace deduplicated)**: Prepends role-specific required standards paths and invariants into non-browser/image subagent prompts (isolating blind reviewers from plans, locking read-only roles, and deduplicating across multi-root workspaces so only the target workspace's header stays);
+4. **Opt-in Lead source-edit lock**: `guard.blockLeadSourceEdits` defaults to `false` (allowing minor wrap-up polish without spawning cold-start Workers); set to `"orchestrator"` (per active orchestrated package) or `true` (global) to mechanically block Lead edits outside `godkey-lead-owned`.

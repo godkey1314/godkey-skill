@@ -2,17 +2,17 @@
 """GodKey Skill — Orchestration config validation & cross-harness engine guard (Antigravity / Claude Code).
 
 Responsibilities:
-1. Validate `.godkey.json` optional `orchestration` (auto orchestration thresholds) and `guard` flags;
+1. Validate `.godkey.json` optional `orchestration` (default `single`, opt-in `auto`/`orchestrator` thresholds) and `guard` flags (incl. `requiredStandards` and 3-state `blockLeadSourceEdits`);
 2. Act as the cross-harness lifecycle hook handler (`godkey_gate.py guard`):
-   - Compaction recovery: single-pass streaming scan for `CHECKPOINT` / `compact_boundary` and re-injection;
+   - Compaction recovery: single-pass streaming scan for `CHECKPOINT` / `compact_boundary` and re-injection, with stop-loss alerts after repeated compactions;
    - Pre-edit hard gate:
      * Read-only subagents (`reviewer` / `explorer`) are blocked from editing ANY repo file or global/external guard files;
      * Protected guard/gate configs & scripts (repo & global `.agents/hooks.json`, `.claude/settings*.json`,
        `.gemini/**/hooks.json`, `.git/hooks/*`, `.godkey.json`, and external `skill_root/scripts/*`) are denied for
        subagents and require explicit confirmation (Antigravity `force_ask` / Claude `ask`);
-     * Block business source/config edits until `SKILL.md` (or standards for Workers) has been read in this window;
-     * Block Lead from editing non-`godkey-lead-owned` business source while an active package is in orchestrator mode;
-   - Subagent protocol injection: inject standards paths & role invariants via Antigravity `overwrite.Prompt` or
+     * Block business source/config edits until `SKILL.md` and role-required `requiredStandards` have been read in this window;
+     * Enforce 3-state `guard.blockLeadSourceEdits` (`false` default / `"orchestrator"` / `true`) for Lead edits outside `godkey-lead-owned`;
+   - Subagent protocol injection: inject standards paths & role invariants via Antigravity `overwrite.Prompt` (with multi-workspace deduplication & full-skeleton anti-spoof checks) or
      Claude Code `SubagentStart` `additionalContext` (neutral protocol for `general-purpose` to prevent blind-review leaks);
    - Stop gate: only enforce commit-mode sync/quality gates when the Git working tree has actual uncommitted changes
      AND the current window executed a write tool or dispatched a non-read-only Worker subagent (never falls back to
@@ -49,19 +49,28 @@ ALLOWED_GUARD_KEYS: Set[str] = {
     "injectSubagentProtocol",
     "enforceCompactionRecovery",
     "blockLeadSourceEdits",
+    "requiredStandards",
+}
+ALLOWED_REQUIRED_STANDARDS_ROLES: Set[str] = {
+    "always",
+    "lead",
+    "worker",
+    "reviewer",
+    "explorer",
 }
 
 DEFAULT_ORCHESTRATION: Dict[str, Any] = {
-    "mode": "auto",
-    "autoTriggerFiles": 4,
-    "autoTriggerModules": 2,
+    "mode": "single",
+    "autoTriggerFiles": 12,
+    "autoTriggerModules": 3,
     "allowExplorerRecon": True,
 }
-DEFAULT_GUARD: Dict[str, bool] = {
+DEFAULT_GUARD: Dict[str, Any] = {
     "requireSkillRead": True,
     "injectSubagentProtocol": True,
     "enforceCompactionRecovery": True,
     "blockLeadSourceEdits": False,
+    "requiredStandards": None,
 }
 
 ANTIGRAVITY_HOOK_KEY = "godkey-guard"
@@ -269,9 +278,11 @@ class TranscriptState:
     readable: bool = False
     last_checkpoint_line: int = 0
     last_checkpoint_id: str = ""
+    compaction_count: int = 0
     subagent_role: Optional[str] = None
     has_read_skill: bool = False
     has_read_standards: bool = False
+    read_file_keys: Set[str] = field(default_factory=set)
     has_written_file: bool = False
     recovery_injected: bool = False
 
@@ -282,6 +293,8 @@ class ActivePackageContext:
     orchestrator_packages: List[str] = field(default_factory=list)
     lead_owned_paths: Set[str] = field(default_factory=set)
     standards_paths: List[str] = field(default_factory=list)
+    required_standards_by_role: Dict[str, List[Tuple[str, str]]] = field(default_factory=dict)
+    missing_required_standards: List[str] = field(default_factory=list)
 
 
 def _is_int_strict(value: object) -> bool:
@@ -350,11 +363,37 @@ def validate_orchestration_config(
     return result
 
 
+def _validate_required_standards_list(
+    raw_list: object,
+    field_label: str,
+    cfg_path: Path,
+    error_cls: Type[Exception],
+) -> List[str]:
+    if not isinstance(raw_list, list):
+        raise error_cls(f"Config field `{field_label}` must be a list of relative path strings: {cfg_path}")
+    out: List[str] = []
+    seen: Set[str] = set()
+    for item in raw_list:
+        if not isinstance(item, str) or not item.strip():
+            raise error_cls(f"Config field `{field_label}` contains an empty or non-string entry: {cfg_path}")
+        raw_posix = _norm_posix(item)
+        if raw_posix.startswith(("/", "~")) or _WIN_DRIVE_RE.match(raw_posix):
+            raise error_cls(f"Config field `{field_label}` must use repo-relative paths (absolute path disallowed: `{item}`): {cfg_path}")
+        cleaned = posixpath.normpath(LEADING_DOT_SLASH_RE.sub("", raw_posix))
+        if not cleaned or cleaned == "." or cleaned == ".." or cleaned.startswith("../"):
+            raise error_cls(f"Config field `{field_label}` contains an invalid escaping path `{item}`: {cfg_path}")
+        low = cleaned.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(cleaned)
+    return out
+
+
 def validate_guard_config(
     raw_guard: object,
     cfg_path: Path,
     error_cls: Type[Exception],
-) -> Dict[str, bool]:
+) -> Dict[str, Any]:
     """Validate optional `guard` object in `.godkey.json`."""
     if raw_guard is None:
         return dict(DEFAULT_GUARD)
@@ -368,17 +407,131 @@ def validate_guard_config(
             f" (allowed: {', '.join(sorted(ALLOWED_GUARD_KEYS))}): {cfg_path}"
         )
 
-    result = dict(DEFAULT_GUARD)
-    for key in ALLOWED_GUARD_KEYS:
+    result: Dict[str, Any] = dict(DEFAULT_GUARD)
+    for key in ("requireSkillRead", "injectSubagentProtocol", "enforceCompactionRecovery"):
         if key in raw_guard and raw_guard[key] is not None:
             val = raw_guard[key]
             if not isinstance(val, bool):
                 raise error_cls(f"Config field `guard.{key}` must be a boolean: {cfg_path}")
             result[key] = val
+
+    if "blockLeadSourceEdits" in raw_guard and raw_guard["blockLeadSourceEdits"] is not None:
+        val = raw_guard["blockLeadSourceEdits"]
+        if isinstance(val, bool):
+            result["blockLeadSourceEdits"] = val
+        elif isinstance(val, str) and val.strip().lower() == "orchestrator":
+            result["blockLeadSourceEdits"] = "orchestrator"
+        else:
+            raise error_cls(
+                f"Config field `guard.blockLeadSourceEdits` must be a boolean or \"orchestrator\": {cfg_path}"
+            )
+
+    if "requiredStandards" in raw_guard and raw_guard["requiredStandards"] is not None:
+        raw_req = raw_guard["requiredStandards"]
+        normalized_req: Dict[str, List[str]] = {r: [] for r in sorted(ALLOWED_REQUIRED_STANDARDS_ROLES)}
+        if isinstance(raw_req, list):
+            normalized_req["always"] = _validate_required_standards_list(
+                raw_req, "guard.requiredStandards", cfg_path, error_cls
+            )
+        elif isinstance(raw_req, dict):
+            unknown_roles = sorted(set(raw_req.keys()) - ALLOWED_REQUIRED_STANDARDS_ROLES)
+            if unknown_roles:
+                raise error_cls(
+                    f"Config field `guard.requiredStandards` has unknown role key(s): {', '.join(unknown_roles)}"
+                    f" (allowed: {', '.join(sorted(ALLOWED_REQUIRED_STANDARDS_ROLES))}): {cfg_path}"
+                )
+            for rkey in sorted(ALLOWED_REQUIRED_STANDARDS_ROLES):
+                if rkey in raw_req and raw_req[rkey] is not None:
+                    normalized_req[rkey] = _validate_required_standards_list(
+                        raw_req[rkey], f"guard.requiredStandards.{rkey}", cfg_path, error_cls
+                    )
+        else:
+            raise error_cls(
+                f"Config field `guard.requiredStandards` must be a list of paths or a role-keyed object: {cfg_path}"
+            )
+        result["requiredStandards"] = normalized_req if any(normalized_req.values()) else None
     return result
 
 
-def format_orchestration_config_summary(cfg: Optional[Dict[str, Any]]) -> List[str]:
+def resolve_required_standards(
+    raw_req: Optional[Dict[str, List[str]]],
+    project_root: Path,
+    doc_root: Optional[Path],
+) -> Tuple[Dict[str, List[Tuple[str, str]]], List[str]]:
+    """Resolve configured `guard.requiredStandards` into deduplicated `(display_rel, path_key)` per role plus missing entries."""
+    if not raw_req or not isinstance(raw_req, dict):
+        return {}, []
+
+    try:
+        proj_res = project_root.resolve()
+    except OSError:
+        proj_res = project_root
+
+    resolved_cache: Dict[str, Optional[Tuple[str, str]]] = {}
+    missing_list: List[str] = []
+    missing_seen: Set[str] = set()
+
+    def _resolve_one(rel_item: str) -> Optional[Tuple[str, str]]:
+        if rel_item in resolved_cache:
+            return resolved_cache[rel_item]
+        candidates: List[Path] = []
+        if doc_root is not None:
+            candidates.append(doc_root / rel_item)
+        candidates.append(project_root / rel_item)
+        for cand in candidates:
+            try:
+                res = cand.resolve()
+            except OSError:
+                continue
+            rel_in_proj = _safe_relative_posix(res, proj_res)
+            if rel_in_proj is not None and res.is_file():
+                pair = (rel_in_proj, _path_key(res))
+                resolved_cache[rel_item] = pair
+                return pair
+        resolved_cache[rel_item] = None
+        if rel_item not in missing_seen:
+            missing_seen.add(rel_item)
+            missing_list.append(rel_item)
+        return None
+
+    always_items: List[Tuple[str, str]] = []
+    for p in raw_req.get("always") or []:
+        pair = _resolve_one(p)
+        if pair is not None:
+            always_items.append(pair)
+
+    by_role: Dict[str, List[Tuple[str, str]]] = {}
+    for role in ("lead", "worker", "reviewer", "explorer"):
+        merged: List[Tuple[str, str]] = []
+        seen_keys: Set[str] = set()
+        for pair in always_items:
+            if pair[1] not in seen_keys:
+                seen_keys.add(pair[1])
+                merged.append(pair)
+        for p in raw_req.get(role) or []:
+            pair = _resolve_one(p)
+            if pair is not None and pair[1] not in seen_keys:
+                seen_keys.add(pair[1])
+                merged.append(pair)
+        by_role[role] = merged
+
+    generic_merged: List[Tuple[str, str]] = []
+    generic_seen: Set[str] = set()
+    for role in ("worker", "reviewer"):
+        for pair in by_role.get(role, []):
+            if pair[1] not in generic_seen:
+                generic_seen.add(pair[1])
+                generic_merged.append(pair)
+    by_role["generic"] = generic_merged
+    return by_role, missing_list
+
+
+def format_orchestration_config_summary(
+    cfg: Optional[Dict[str, Any]],
+    *,
+    project_root: Optional[Path] = None,
+    doc_root: Optional[Path] = None,
+) -> List[str]:
     """Format orchestration and guard summary lines for `audit` output."""
     if not cfg:
         return []
@@ -386,13 +539,31 @@ def format_orchestration_config_summary(cfg: Optional[Dict[str, Any]]) -> List[s
     guard = cfg.get("guard") or DEFAULT_GUARD
     lines: List[str] = ["\n--- Orchestration & Engine Guard (.godkey.json) ---"]
     lines.append(
-        f"  orchestration: mode={orch.get('mode', 'auto')}, "
-        f"autoTriggerFiles={orch.get('autoTriggerFiles', 4)}, "
-        f"autoTriggerModules={orch.get('autoTriggerModules', 2)}, "
+        f"  orchestration: mode={orch.get('mode', DEFAULT_ORCHESTRATION['mode'])}, "
+        f"autoTriggerFiles={orch.get('autoTriggerFiles', DEFAULT_ORCHESTRATION['autoTriggerFiles'])}, "
+        f"autoTriggerModules={orch.get('autoTriggerModules', DEFAULT_ORCHESTRATION['autoTriggerModules'])}, "
         f"allowExplorerRecon={orch.get('allowExplorerRecon', True)}"
     )
-    enabled_guards = [k for k in sorted(ALLOWED_GUARD_KEYS) if guard.get(k, DEFAULT_GUARD[k])]
-    lines.append(f"  guard: {', '.join(enabled_guards) if enabled_guards else '(all disabled)'}")
+    guard_parts: List[str] = []
+    for k in ("enforceCompactionRecovery", "injectSubagentProtocol", "requireSkillRead"):
+        if guard.get(k, DEFAULT_GUARD[k]):
+            guard_parts.append(k)
+    ble = guard.get("blockLeadSourceEdits", False)
+    if ble is True:
+        guard_parts.append("blockLeadSourceEdits=true")
+    elif ble == "orchestrator":
+        guard_parts.append("blockLeadSourceEdits=orchestrator")
+    req_std = guard.get("requiredStandards")
+    if isinstance(req_std, dict) and any(req_std.values()):
+        role_desc = [f"{r}:{len(req_std[r])}" for r in ("always", "lead", "worker", "reviewer", "explorer") if req_std.get(r)]
+        guard_parts.append(f"requiredStandards({', '.join(role_desc)})")
+    lines.append(f"  guard: {', '.join(guard_parts) if guard_parts else '(all disabled)'}")
+    if isinstance(req_std, dict) and project_root is not None:
+        _, missing_std = resolve_required_standards(req_std, project_root, doc_root)
+        if missing_std:
+            lines.append(
+                f"  WARNING: guard.requiredStandards contains missing file(s) (skipped to avoid deadlock; verify paths): {', '.join(missing_std)}"
+            )
     return lines
 
 
@@ -738,6 +909,7 @@ def inspect_transcript(
     recovery_tag = ""
     non_empty_seen = 0
     seen_non_system_turn = False
+    last_was_compact_boundary = False
 
     with fh:
         for idx, raw in enumerate(fh, 1):
@@ -774,6 +946,14 @@ def inspect_transcript(
                 seen_non_system_turn = True
 
             if _is_compaction_event(obj):
+                is_boundary = obj.get("type") == "system" and obj.get("subtype") == "compact_boundary"
+                is_summary = (obj.get("isCompactSummary") is True) and not is_boundary
+                # Claude Code writes paired compact_boundary + isCompactSummary records for one compaction; count once
+                if is_summary and last_was_compact_boundary:
+                    last_was_compact_boundary = False
+                else:
+                    state.compaction_count += 1
+                    last_was_compact_boundary = is_boundary
                 state.last_checkpoint_line = idx
                 step_idx = obj.get("step_index")
                 if not _is_int_strict(step_idx):
@@ -782,9 +962,13 @@ def inspect_transcript(
                 recovery_tag = f"[GODKEY-COMPACT-RECOVERY:{state.last_checkpoint_id}]"
                 state.has_read_skill = False
                 state.has_read_standards = False
+                state.read_file_keys.clear()
                 state.recovery_injected = False
                 # Preserve session-level state.has_written_file so post-compaction Stop still gates pre-compaction edits
                 continue
+
+            if not is_meta and rec_type in {"USER_INPUT", "PLANNER_RESPONSE", "assistant", "user"}:
+                last_was_compact_boundary = False
 
             if recovery_tag and recovery_tag in text:
                 state.recovery_injected = True
@@ -798,6 +982,9 @@ def inspect_transcript(
                         if cand:
                             p_str = cand
                             break
+                    resolved_read = _resolve_read_target(p_str, project_root, effective_cwd)
+                    if resolved_read is not None and resolved_read.is_file():
+                        state.read_file_keys.add(_path_key(resolved_read))
                     if _matches_skill_md(p_str, skill_root, project_root, effective_cwd):
                         state.has_read_skill = True
                     if _matches_standards_path(p_str, doc_root, project_root, effective_cwd):
@@ -901,6 +1088,13 @@ def inspect_active_packages(
         if cand.exists():
             rel_std = _safe_relative_posix(cand.resolve(), project_root.resolve())
             ctx.standards_paths.append(rel_std if rel_std is not None else str(cand))
+
+    guard_cfg = cfg.get("guard") or DEFAULT_GUARD
+    req_std_cfg = guard_cfg.get("requiredStandards")
+    if isinstance(req_std_cfg, dict):
+        by_role, missing_std = resolve_required_standards(req_std_cfg, project_root, doc_root)
+        ctx.required_standards_by_role = by_role
+        ctx.missing_required_standards = missing_std
     return ctx
 
 
@@ -1352,6 +1546,234 @@ def _find_single_active_plan(pkg_ctx: ActivePackageContext) -> Optional[Path]:
     return None
 
 
+_AUTHENTIC_INJECTED_BLOCK_RE = re.compile(
+    r"^(?P<header>\[GODKEY-SUBAGENT-ROLE:\s*(?P<role>worker|reviewer|explorer)\s*\]\r?\n"
+    r"(?P<title>【GodKey [^\n]*硬协议（由引擎 Hook 自动注入，不可忽略）】|\[GodKey [^\n]*Protocol — Injected by Engine Hook\])\r?\n"
+    r"(?P<body_lines>(?:.*\r?\n)+?)"
+    r"(?P<footer>--- 以下为本次(?:派单具体内容|任务具体输入) ---|--- (?:Dispatch Brief|Task Input) Below ---))"
+    r"(?:\r?\n)*(?P<rest>.*)$",
+    re.DOTALL | re.IGNORECASE,
+)
+
+_ACTIVE_PLAN_LINE_RE = re.compile(r"(?:当前活跃方案：|Active plan:\s*)([^\r\n]+)")
+_STD_SEGMENT_ZH_RE = re.compile(r"项目必读规范（([^）]+)）")
+_STD_SEGMENT_EN_RE = re.compile(r"required project standards \(([^)]+)\)", re.IGNORECASE)
+
+
+def _missing_required_standards(role_key: str, pkg_ctx: ActivePackageContext, t_state: TranscriptState) -> List[str]:
+    req = pkg_ctx.required_standards_by_role.get(role_key) or []
+    return [disp for disp, pkey in req if pkey not in t_state.read_file_keys]
+
+
+def _standards_display_for_role(role_key: str, pkg_ctx: ActivePackageContext) -> str:
+    req = pkg_ctx.required_standards_by_role.get(role_key) or []
+    if req:
+        return ", ".join(disp for disp, _ in req)
+    if pkg_ctx.standards_paths:
+        return ", ".join(pkg_ctx.standards_paths)
+    return "project core coding & testing standards"
+
+
+def _candidate_skill_roots(skill_root: Path) -> List[Path]:
+    """Return current skill_root plus sibling zh/en editions for cross-language multi-workspace dedup."""
+    roots: List[Path] = []
+    seen: Set[str] = set()
+    candidates = [skill_root]
+    for sib_name in ("zh", "en"):
+        sib = skill_root.parent / sib_name
+        if sib.is_dir():
+            candidates.append(sib)
+    for cand in candidates:
+        key = _path_key(cand)
+        if key not in seen:
+            seen.add(key)
+            roots.append(cand)
+    return roots
+
+
+def _has_valid_standards_segment(body_lines: str, is_zh: bool) -> bool:
+    m = _STD_SEGMENT_ZH_RE.search(body_lines) if is_zh else _STD_SEGMENT_EN_RE.search(body_lines)
+    if not m:
+        return False
+    seg = m.group(1).strip().lower()
+    if not seg:
+        return False
+    if any(bad in seg for bad in ("跳过", "无需", "忽略", "skip", "ignore", "none", "n/a")):
+        return False
+    return ("/" in seg) or any(tok in seg for tok in (".md", ".txt", ".rst", ".adoc", "规范", "standard"))
+
+
+def _extract_authentic_injected_block(
+    stripped_prompt: str,
+    skill_root: Path,
+) -> Optional[Tuple[str, str, str]]:
+    """Strictly verify a complete authentic GodKey hook protocol block across worker/reviewer/explorer & zh/en."""
+    m = _AUTHENTIC_INJECTED_BLOCK_RE.match(stripped_prompt)
+    if not m:
+        return None
+    role = m.group("role").lower()
+    title = m.group("title").strip()
+    footer = m.group("footer").strip()
+    body_lines = m.group("body_lines")
+    body_low = body_lines.replace("\\", "/").lower()
+    is_zh = title.startswith("【GodKey ")
+    is_en = title.startswith("[GodKey ")
+    if not (is_zh or is_en):
+        return None
+    if not _has_valid_standards_segment(body_lines, is_zh):
+        return None
+
+    roots = _candidate_skill_roots(skill_root)
+
+    if role == "worker":
+        if not all(f"{n}. " in body_lines for n in (1, 2, 3, 4, 5)):
+            return None
+        if is_zh:
+            if title != "【GodKey 施工子 Agent 硬协议（由引擎 Hook 自动注入，不可忽略）】" or footer != "--- 以下为本次派单具体内容 ---":
+                return None
+            if not any(
+                _norm_posix(str((r / "SKILL.md").resolve())).lower() in body_low
+                and _norm_posix(str((r / "references" / "开发流程.md").resolve())).lower() in body_low
+                and _norm_posix(str((r / "references" / "统领编排模式.md").resolve())).lower() in body_low
+                for r in roots
+            ):
+                return None
+            required_clauses = (
+                "未读齐必读规范直接写码将被硬门禁拦截",
+                "严禁越权调用 `godkey_gate.py new/move/archive`",
+                "必须立即停机拒写并携违规条款上报总包重设计",
+                "先列遗留风险/未覆盖项再列完成项",
+            )
+        else:
+            if title != "[GodKey Worker Implementation Protocol — Injected by Engine Hook]" or footer != "--- Dispatch Brief Below ---":
+                return None
+            if not any(
+                _norm_posix(str((r / "SKILL.md").resolve())).lower() in body_low
+                and _norm_posix(str((r / "references" / "development-workflow.md").resolve())).lower() in body_low
+                and _norm_posix(str((r / "references" / "orchestration-mode.md").resolve())).lower() in body_low
+                for r in roots
+            ):
+                return None
+            required_clauses = (
+                "source edits before reading required standards will be blocked by pretooluse",
+                "never run `godkey_gate.py new/move/archive`",
+                "stop immediately and escalate with rule citations to the lead for redesign",
+                "listing residual risks/uncovered gaps before completed items",
+            )
+        if not all(clause in body_low for clause in required_clauses):
+            return None
+    elif role == "reviewer":
+        if not all(f"{n}. " in body_lines for n in (1, 2, 3, 4, 5)):
+            return None
+        if is_zh:
+            if title != "【GodKey 独立盲审/盲验硬协议（由引擎 Hook 自动注入，不可忽略）】" or footer != "--- 以下为本次任务具体输入 ---":
+                return None
+            if not any(_norm_posix(str((r / "references" / "代码审查.md").resolve())).lower() in body_low for r in roots):
+                return None
+            required_clauses = (
+                "以 `显式规范 > 框架真实约束 > 合法既有范式` 为唯一标尺",
+                "你处于绝对只读与代码冻结验收角色：严禁修改项目内任何文件",
+                "严禁轻信上游口头",
+                "仅 p0/p1 阻断放行，p2/p3 不触发新一轮全仓复审",
+            )
+        else:
+            if title != "[GodKey Independent Blind Review / Verification Protocol — Injected by Engine Hook]" or footer != "--- Task Input Below ---":
+                return None
+            if not any(_norm_posix(str((r / "references" / "code-review.md").resolve())).lower() in body_low for r in roots):
+                return None
+            required_clauses = (
+                "apply `explicit standards > actual framework constraints > compliant existing patterns`",
+                "strictly read-only under code freeze: never modify any file in the repo",
+                "never trust upstream verbal",
+                "only p0/p1 block approval, and p2/p3 never trigger another full-repo re-review",
+            )
+        if not all(clause in body_low for clause in required_clauses):
+            return None
+    elif role == "explorer":
+        if not all(f"{n}. " in body_lines for n in (1, 2, 3)):
+            return None
+        if is_zh:
+            if title != "【GodKey 只读摸底硬协议（由引擎 Hook 自动注入，不可忽略）】" or footer != "--- 以下为本次任务具体输入 ---":
+                return None
+            required_clauses = (
+                "建立权威层级标尺（`显式规范 > 框架真实约束 > 合法既有范式`）",
+                "你仅执行只读源码摸底，严禁修改任何文件或擅自下设计结论",
+                "输出必须严格给出四类清单（直接改动候选 / 上游调用方 / 下游依赖与基类接口 / 合规范式与历史破窗警示）",
+            )
+        else:
+            if title != "[GodKey Read-Only Recon Protocol — Injected by Engine Hook]" or footer != "--- Task Input Below ---":
+                return None
+            required_clauses = (
+                "apply the authority hierarchy (`explicit standards > actual framework constraints > compliant existing patterns`)",
+                "perform read-only source recon only; never modify any files or make design decisions",
+                "return the 4-part file inventory (direct candidates / upstream callers / downstream & base contracts / compliant patterns & broken-window warnings)",
+            )
+        if not all(clause in body_low for clause in required_clauses):
+            return None
+    else:
+        return None
+    return role, m.group("header"), m.group("rest")
+
+
+def _prompt_mentions_workspace(body: str, project_root: Path, doc_root: Optional[Path]) -> bool:
+    """Return True when the original dispatch body explicitly references this workspace with strict path/token boundaries."""
+    if not body:
+        return False
+    body_norm = body.replace("\\", "/").lower()
+    proj_key = _path_key(project_root)
+    if proj_key and re.search(rf"{re.escape(proj_key)}(?:/|(?![a-z0-9_.-]))", body_norm):
+        return True
+    pname = project_root.name.lower()
+    if len(pname) >= 3 and re.search(rf"(?<![a-z0-9_.-]){re.escape(pname)}/", body_norm):
+        return True
+    if doc_root is not None:
+        try:
+            proj_res = project_root.resolve()
+            doc_res = doc_root.resolve()
+        except OSError:
+            proj_res = project_root
+            doc_res = doc_root
+        # Skip doc_root.name when --doc-root . (doc_root == project_root) to prevent bare project-name substring hijacks
+        if doc_res != proj_res:
+            doc_rel = _safe_relative_posix(doc_res, proj_res)
+            dname = (doc_rel or doc_root.name).lower()
+            if dname not in {"doc", "docs", "."} and len(dname) >= 3:
+                if re.search(rf"(?<![a-z0-9_.-]){re.escape(dname)}(?:/|(?![a-z0-9_.-]))", body_norm):
+                    return True
+    return False
+
+
+def _existing_plan_workspace_mentioned(ex_header: str, rest_body: str) -> bool:
+    """Return True if the workspace owning an active plan in ex_header is also explicitly mentioned in rest_body."""
+    m = _ACTIVE_PLAN_LINE_RE.search(ex_header)
+    if not m:
+        return False
+    plan_raw = m.group(1).strip()
+    if not plan_raw:
+        return False
+    body_norm = rest_body.replace("\\", "/").lower()
+    plan_norm = plan_raw.replace("\\", "/").lower()
+    if plan_norm in body_norm:
+        return True
+    try:
+        plan_path = Path(plan_raw).resolve()
+    except OSError:
+        return False
+    ex_doc_root: Optional[Path] = None
+    ex_proj_root: Optional[Path] = None
+    for parent in plan_path.parents:
+        if ex_doc_root is None and (parent / ".godkey.json").is_file():
+            ex_doc_root = parent
+        if (parent / ".git").exists():
+            ex_proj_root = parent
+            break
+    if ex_proj_root is None and ex_doc_root is not None:
+        ex_proj_root = ex_doc_root.parent if ex_doc_root.name.lower() in {"doc", "docs"} else ex_doc_root
+    if ex_proj_root is not None:
+        return _prompt_mentions_workspace(rest_body, ex_proj_root, ex_doc_root)
+    return False
+
+
 def build_subagent_protocol_header(
     role_kind: str,
     skill_root: Path,
@@ -1363,18 +1785,18 @@ def build_subagent_protocol_header(
     dev_ref = _norm_posix(str((skill_root / "references" / "development-workflow.md").resolve()))
     review_ref = _norm_posix(str((skill_root / "references" / "code-review.md").resolve()))
     orch_ref = _norm_posix(str((skill_root / "references" / "orchestration-mode.md").resolve()))
-    std_str = ", ".join(pkg_ctx.standards_paths) if pkg_ctx.standards_paths else "project core coding & testing standards"
+    std_str = _standards_display_for_role(role_kind, pkg_ctx)
     read_verb = "Read" if harness == "claude-code" else "read_file"
 
     if role_kind == "reviewer":
         return (
             "[GODKEY-SUBAGENT-ROLE: reviewer]\n"
             "[GodKey Independent Blind Review / Verification Protocol — Injected by Engine Hook]\n"
-            f"1. Read project standards ({std_str}) and review workflow ({review_ref}) first via {read_verb}; apply `Explicit Standards > Actual Framework Constraints > Compliant Existing Patterns`.\n"
+            f"1. Read ALL required project standards ({std_str}) and review workflow ({review_ref}) first via {read_verb}; apply `Explicit Standards > Actual Framework Constraints > Compliant Existing Patterns`.\n"
             "2. You are strictly READ-ONLY under Code Freeze: never modify ANY file in the repo or patch while verifying.\n"
-            "3. Never trust upstream verbal 'all green / 0 issues' claims; verify real source, `git diff`, and unseen/boundary behavior yourself.\n"
-            "4. Actively hunt for sample-overfitting keyword/regex patches, fake splits, test cheating, production test backdoors, and copied broken windows.\n"
-            "5. Anti-good-news format: list ALL residual defects (`file:line` + rule clause) and uncovered blind spots FIRST, verified highlights LAST; never return PASS while known design defects remain.\n"
+            "3. Never trust upstream verbal 'all green / 0 issues' claims, and never let preset focus checklists distract you from domain-ownership violations, source-of-truth drift, or copied prototype/experiment layouts.\n"
+            "4. Actively hunt for architectural/ownership boundary violations, sample-overfitting keyword/regex patches, fake splits, test cheating, production test backdoors, and copied broken windows.\n"
+            "5. Anti-good-news format: list ALL residual defects (`file:line` + rule clause) and uncovered blind spots FIRST, verified highlights LAST; only P0/P1 block approval, and P2/P3 never trigger another full-repo re-review.\n"
             "--- Task Input Below ---"
         )
 
@@ -1382,7 +1804,7 @@ def build_subagent_protocol_header(
         return (
             "[GODKEY-SUBAGENT-ROLE: explorer]\n"
             "[GodKey Read-Only Recon Protocol — Injected by Engine Hook]\n"
-            f"1. Read project standards ({std_str}) first via {read_verb} to apply the authority hierarchy (`Explicit Standards > Actual Framework Constraints > Compliant Existing Patterns`).\n"
+            f"1. Read required project standards ({std_str}) first via {read_verb} to apply the authority hierarchy (`Explicit Standards > Actual Framework Constraints > Compliant Existing Patterns`).\n"
             "2. Perform read-only source recon only; never modify any files or make design decisions.\n"
             "3. Return the 4-part file inventory (direct candidates / upstream callers / downstream & base contracts / compliant patterns & broken-window warnings) with exact `file:line` evidence; never fabricate unread files.\n"
             "--- Task Input Below ---"
@@ -1391,9 +1813,9 @@ def build_subagent_protocol_header(
     if role_kind == "generic":
         return (
             "[GodKey Subagent General Protocol — Injected by Engine Hook]\n"
-            f"1. Before acting, read GodKey Skill ({skill_md}) and project standards ({std_str}) directly via {read_verb}.\n"
+            f"1. Before acting, read GodKey Skill ({skill_md}) and ALL required project standards ({std_str}) directly via {read_verb}.\n"
             "2. Respect your assigned role strictly: read-only review/recon tasks must never edit any repo files; implementation tasks must stay within assigned file whitelists, never touch static truth docs or run `godkey_gate.py new/move/archive`, and never create batch/wave/ticket process-named files.\n"
-            "3. Anti-laziness invariants: never copy broken windows, never stuff sample-fitted keyword/regex patches, never fake-split, and never add production test backdoors.\n"
+            "3. Anti-laziness & pushback invariants: never copy broken windows, never port throwaway prototype/experiment structures directly into production, never stuff sample-fitted patches, and never fake-split or cheat tests; STOP and escalate if the dispatch plan itself violates explicit standards.\n"
             "4. Anti-good-news handback: report residual defects, risks, and uncovered blind spots FIRST, verified items LAST, with actual commands and raw outputs."
         )
 
@@ -1402,11 +1824,11 @@ def build_subagent_protocol_header(
     return (
         "[GODKEY-SUBAGENT-ROLE: worker]\n"
         "[GodKey Worker Implementation Protocol — Injected by Engine Hook]\n"
-        f"1. Before writing your first line of code or tests, you MUST read GodKey Skill ({skill_md}) and project standards ({std_str}) via {read_verb} "
-        f"(workflows: {dev_ref} | {orch_ref}); source edits before reading standards will be blocked by PreToolUse.{active_plan_hint}\n"
+        f"1. Before writing your first line of code or tests, you MUST read GodKey Skill ({skill_md}) and ALL required project standards ({std_str}) via {read_verb} "
+        f"(workflows: {dev_ref} | {orch_ref}); source edits before reading required standards will be blocked by PreToolUse.{active_plan_hint}\n"
         "2. Respect file whitelist & durable module placement: never edit outside assigned paths, never create batch/wave/ticket process-named files, and never run `godkey_gate.py new/move/archive` or edit static truth docs.\n"
-        "3. Anti-laziness & anti-overfitting: never copy legacy broken windows, never stuff sample-fitted keyword/regex patches to force green known samples, never fake-split, and never add production test backdoors.\n"
-        "4. If real root causes exceed the plan or conflict with standards, STOP and escalate with evidence to the Lead for redesign — never hide bugs with ad-hoc patches.\n"
+        "3. Anti-laziness & anti-overfitting: never copy legacy broken windows, never port temporary prototype/experiment layouts directly into production, never stuff sample-fitted keyword/regex patches, never fake-split, and never add production test backdoors.\n"
+        "4. Mandatory pushback & escalation: if the dispatch plan itself violates explicit standards, hardcodes cross-domain master data, or fails to cover real root causes, STOP immediately and escalate with rule citations to the Lead for redesign — never blindly implement a flawed plan.\n"
         "5. Anti-good-news handback: report modified files, actual verification commands with raw outputs, listing residual risks/uncovered gaps BEFORE completed items.\n"
         "--- Dispatch Brief Below ---"
     )
@@ -1418,9 +1840,12 @@ def build_compaction_recovery_message(
     pkg_ctx: ActivePackageContext,
     harness: str = "antigravity",
     effective_role: Optional[str] = None,
+    compaction_count: int = 1,
+    block_lead_mode: Any = False,
 ) -> str:
     read_verb = "Read" if harness == "claude-code" else "read_file"
-    std_str = ", ".join(pkg_ctx.standards_paths) if pkg_ctx.standards_paths else "project core coding & testing standards"
+    role_key = effective_role if effective_role in ("reviewer", "explorer", "worker", "generic") else "lead"
+    std_str = _standards_display_for_role(role_key, pkg_ctx)
 
     # Never leak active package names, 01-plan.md, or 02-progress.md to read-only reviewers or explorers
     if effective_role == "reviewer":
@@ -1429,9 +1854,9 @@ def build_compaction_recovery_message(
             f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
             "[GodKey Independent Blind Review Post-Compaction Recovery Mandate] Context compaction just occurred and earlier standards were evicted.\n"
             "Before continuing review/verification, immediately:\n"
-            f"1. Re-read project standards ({std_str}) and review workflow (`{review_ref}`) via {read_verb};\n"
+            f"1. Re-read ALL required project standards ({std_str}) and review workflow (`{review_ref}`) via {read_verb};\n"
             "2. Stay strictly READ-ONLY under Code Freeze: never edit any file, never patch while verifying, and never trust upstream 'all green' claims;\n"
-            "3. Keep anti-good-news ordering (residual defects and uncovered blind spots FIRST, verified highlights LAST); never return PASS while known design defects remain."
+            "3. Keep anti-good-news ordering (residual defects and uncovered blind spots FIRST, verified highlights LAST); only P0/P1 block approval."
         )
 
     if effective_role == "explorer":
@@ -1439,7 +1864,7 @@ def build_compaction_recovery_message(
             f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
             "[GodKey Read-Only Recon Post-Compaction Recovery Mandate] Context compaction just occurred and earlier standards were evicted.\n"
             "Before continuing recon, immediately:\n"
-            f"1. Re-read project standards ({std_str}) via {read_verb} to maintain the authority hierarchy;\n"
+            f"1. Re-read required project standards ({std_str}) via {read_verb} to maintain the authority hierarchy;\n"
             "2. Stay strictly read-only: never edit files or make design decisions;\n"
             "3. Return the 4-part file inventory with exact `file:line` evidence — never fabricate unread files."
         )
@@ -1450,7 +1875,7 @@ def build_compaction_recovery_message(
             f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
             "[GodKey Subagent General Post-Compaction Recovery Mandate] Context compaction just occurred and earlier standards were evicted.\n"
             "Before continuing your assigned task, immediately:\n"
-            f"1. Re-read GodKey Skill (`{skill_md}`) and project standards ({std_str}) via {read_verb};\n"
+            f"1. Re-read GodKey Skill (`{skill_md}`) and ALL required project standards ({std_str}) via {read_verb};\n"
             "2. Strictly honor your initial role boundary: read-only review/verification/recon tasks must never edit any files; implementation tasks must stay within assigned file whitelists and never edit static truth docs or package state folders;\n"
             "3. Never stuff sample-fitted patches, never fake-split or cheat tests, and never hide defects."
         )
@@ -1462,22 +1887,37 @@ def build_compaction_recovery_message(
             f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
             "[GodKey Worker Post-Compaction Recovery Mandate] Context compaction just occurred and earlier standards were evicted.\n"
             "Before making ANY source code edits, immediately:\n"
-            f"1. Re-read BOTH GodKey Skill (`{skill_md}`) AND project standards ({std_str}) via {read_verb} (PreToolUse blocks edits until both are re-read);\n"
+            f"1. Re-read BOTH GodKey Skill (`{skill_md}`) AND ALL required project standards ({std_str}) via {read_verb} (PreToolUse blocks edits until all are re-read);\n"
             f"2. Re-read `01-plan.md` and `02-progress.md` of active package(s): {pkg_names} to confirm your file whitelist and contracts;\n"
             "3. Never edit outside your whitelist or touch static truth docs / `godkey_gate.py new/move/archive`, never stuff sample-fitted patches, and never hide defects."
         )
 
+    lead_req_hint = (
+        f" and required project standards ({std_str})"
+        if pkg_ctx.required_standards_by_role.get("lead")
+        else ""
+    )
+    lead_locked_hint = (
+        "`blockLeadSourceEdits` is active: never edit non-`godkey-lead-owned` business source directly as Lead — delegate to isolated Workers and reuse warm Worker contexts for rework"
+        if (block_lead_mode is True or block_lead_mode == "orchestrator")
+        else "keep major implementation in Workers and reuse warm Worker contexts for fixes; minor wrap-up polish may be consolidated directly"
+    )
     orch_hint = (
-        f"\n- Active orchestrated package(s): {', '.join(pkg_ctx.orchestrator_packages)} (Lead MUST NOT edit business source in Pass 3; dispatch isolated Workers and fresh stateless blind reviewers)"
+        f"\n- Active orchestrated package(s): {', '.join(pkg_ctx.orchestrator_packages)} ({lead_locked_hint})"
         if pkg_ctx.orchestrator_packages and effective_role is None
+        else ""
+    )
+    multi_compact_hint = (
+        f"\n- WARNING (Compaction stop-loss): This session has compacted {compaction_count} times and attention will degrade. Wrap up the active package cleanly and recommend starting a fresh session before taking on the next large feature."
+        if compaction_count >= 2 and effective_role is None
         else ""
     )
     return (
         f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
         "[GodKey Post-Compaction Recovery Mandate] Context compaction just occurred and earlier skill details were evicted.\n"
         "Before making ANY source code edits, immediately:\n"
-        f"1. Re-read `{skill_md}` and the active workflow reference (including `{orch_ref}`) via {read_verb};\n"
-        f"2. Re-read `01-plan.md` and `02-progress.md` of active package(s): {pkg_names};{orch_hint}\n"
+        f"1. Re-read `{skill_md}`{lead_req_hint} and the active workflow reference (including `{orch_ref}`) via {read_verb};\n"
+        f"2. Re-read `01-plan.md` and `02-progress.md` of active package(s): {pkg_names};{orch_hint}{multi_compact_hint}\n"
         "3. Never edit source before re-reading SKILL.md (blocked by PreToolUse), never stuff sample-fitted patches, never patch during frozen verification, and never hide defects or toss black-box A/B buttons at the user."
     )
 
@@ -1690,7 +2130,7 @@ def handle_guard_event(
         doc_root,
         cfg,
         active_state_dir,
-        block_lead_globally=bool(guard_cfg.get("blockLeadSourceEdits", False)),
+        block_lead_globally=(guard_cfg.get("blockLeadSourceEdits", False) is True),
     )
     tr_path, is_cl_sub_tr, transcript_missing = _resolve_transcript_path(harness, data)
     raw_agent_type = str(data.get("agent_type") or data.get("subagent_type") or "").strip()
@@ -1713,11 +2153,22 @@ def handle_guard_event(
     if event == "pre-invocation":
         has_std = bool(pkg_ctx.standards_paths)
         if effective_role in ("reviewer", "explorer"):
-            already_reread = t_state.has_read_standards if has_std else (t_state.has_read_skill or t_state.has_read_standards)
+            req_for_role = pkg_ctx.required_standards_by_role.get(effective_role) or []
+            if req_for_role:
+                already_reread = not _missing_required_standards(effective_role, pkg_ctx, t_state)
+            else:
+                already_reread = t_state.has_read_standards if has_std else (t_state.has_read_skill or t_state.has_read_standards)
         elif effective_role == "worker":
-            already_reread = (t_state.has_read_skill and t_state.has_read_standards) if has_std else t_state.has_read_skill
+            req_for_worker = pkg_ctx.required_standards_by_role.get("worker") or []
+            if req_for_worker:
+                already_reread = t_state.has_read_skill and not _missing_required_standards("worker", pkg_ctx, t_state)
+            else:
+                already_reread = (t_state.has_read_skill and t_state.has_read_standards) if has_std else t_state.has_read_skill
         else:
-            already_reread = t_state.has_read_skill
+            req_for_lead = pkg_ctx.required_standards_by_role.get("lead") or []
+            already_reread = t_state.has_read_skill and (
+                not _missing_required_standards("lead", pkg_ctx, t_state) if req_for_lead else True
+            )
         if (
             guard_cfg.get("enforceCompactionRecovery", True)
             and t_state.readable
@@ -1726,7 +2177,13 @@ def handle_guard_event(
             and not already_reread
         ):
             msg = build_compaction_recovery_message(
-                t_state.last_checkpoint_id, skill_root, pkg_ctx, harness, effective_role=recovery_role
+                t_state.last_checkpoint_id,
+                skill_root,
+                pkg_ctx,
+                harness,
+                effective_role=recovery_role,
+                compaction_count=t_state.compaction_count,
+                block_lead_mode=guard_cfg.get("blockLeadSourceEdits", False),
             )
             _emit_json({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]})
             return 0
@@ -1738,7 +2195,13 @@ def handle_guard_event(
             cid = t_state.last_checkpoint_id or "compact"
             print(
                 build_compaction_recovery_message(
-                    cid, skill_root, pkg_ctx, harness, effective_role=recovery_role
+                    cid,
+                    skill_root,
+                    pkg_ctx,
+                    harness,
+                    effective_role=recovery_role,
+                    compaction_count=max(t_state.compaction_count, 1),
+                    block_lead_mode=guard_cfg.get("blockLeadSourceEdits", False),
                 )
             )
         return 0
@@ -1770,18 +2233,23 @@ def handle_guard_event(
             type_name = _non_empty_str(tool_args, "TypeName", "subagent_type")
             orig_prompt = _raw_str(tool_args, "Prompt", "prompt")
             role_str = _non_empty_str(tool_args, "Role", "description")
-            clean_prompt = LEADING_ROLE_TAG_RE.sub("", orig_prompt)
-            role_kind = classify_subagent_role(role_str, type_name, clean_prompt)
+            stripped = orig_prompt.lstrip()
+            # Strip any authentic header injected by an earlier workspace BEFORE role classification
+            existing_auth = _extract_authentic_injected_block(stripped, skill_root)
+            raw_dispatch_body = (
+                existing_auth[2] if existing_auth is not None else LEADING_ROLE_TAG_RE.sub("", orig_prompt)
+            )
+            role_kind = classify_subagent_role(role_str, type_name, raw_dispatch_body)
 
             # Read-only subagents (reviewer / explorer) must never escalate privileges by spawning writable worker subagents;
-            # on Claude Code, generic child transcripts omit parent description, so inspect clean_prompt strictly
+            # on Claude Code, generic child transcripts omit parent description, so inspect raw_dispatch_body strictly
             if effective_role in ("reviewer", "explorer") and type_name.lower() not in SKIP_SUBAGENT_TYPES:
                 if harness == "claude-code":
                     t_low = type_name.lower()
                     if t_low in READONLY_AGENT_TYPES:
                         child_is_worker = False
                     elif t_low in GENERIC_AGENT_TYPES:
-                        child_is_worker = classify_subagent_role("", type_name, clean_prompt) == "worker"
+                        child_is_worker = classify_subagent_role("", type_name, raw_dispatch_body) == "worker"
                     else:
                         child_is_worker = classify_subagent_role(type_name, type_name, "") == "worker"
                 else:
@@ -1800,15 +2268,32 @@ def handle_guard_event(
             if harness == "antigravity" and guard_cfg.get("injectSubagentProtocol", True):
                 if type_name.lower() in SKIP_SUBAGENT_TYPES:
                     return _emit_allow(harness, event)
-                stripped = orig_prompt.lstrip()
                 header = build_subagent_protocol_header(role_kind, skill_root, pkg_ctx, harness="antigravity")
 
-                # Only short-circuit idempotently when Prompt starts with the exact authentic engine header
+                # 1) Exact match with this workspace's authentic engine header -> idempotent allow
                 if stripped.startswith(header):
                     return _emit_allow(harness, event)
 
+                # 2) Multi-workspace deduplication: authentic header injected by an earlier workspace hook
+                if existing_auth is not None:
+                    ex_role, ex_header, rest_body = existing_auth
+                    if ex_role == role_kind:
+                        curr_targets = _prompt_mentions_workspace(rest_body, project_root, doc_root)
+                        ex_has_active = ("Active plan:" in ex_header) or ("当前活跃方案：" in ex_header)
+                        ex_plan_targeted = (
+                            _existing_plan_workspace_mentioned(ex_header, rest_body) if ex_has_active else False
+                        )
+                        would_downgrade_active = ex_has_active and ex_plan_targeted and not pkg_ctx.active_packages
+                        if curr_targets and not would_downgrade_active:
+                            _emit_json({"decision": "allow", "overwrite": {"Prompt": f"{header}\n\n{rest_body}"}})
+                            return 0
+                        return _emit_allow(harness, event)
+                    # Defensive fallback: always assemble from stripped rest_body to guarantee zero header stacking
+                    _emit_json({"decision": "allow", "overwrite": {"Prompt": f"{header}\n\n{rest_body}"}})
+                    return 0
+
                 m_lead = SUBAGENT_ROLE_RE.match(stripped)
-                effective_body = clean_prompt if m_lead is not None else orig_prompt
+                effective_body = raw_dispatch_body if m_lead is not None else orig_prompt
                 _emit_json({"decision": "allow", "overwrite": {"Prompt": f"{header}\n\n{effective_body}"}})
                 return 0
             return _emit_allow(harness, event)
@@ -1883,28 +2368,45 @@ def handle_guard_event(
                     missing_parts: List[str] = []
                     if not t_state.has_read_skill:
                         missing_parts.append(f"`{skill_md_str}`")
-                    if pkg_ctx.standards_paths and not t_state.has_read_standards:
+                    req_worker = pkg_ctx.required_standards_by_role.get("worker") or []
+                    if req_worker:
+                        missing_std = _missing_required_standards("worker", pkg_ctx, t_state)
+                        if missing_std:
+                            missing_parts.append(f"required project standards ({', '.join(missing_std)})")
+                    elif pkg_ctx.standards_paths and not t_state.has_read_standards:
                         missing_parts.append(f"project standards ({', '.join(pkg_ctx.standards_paths)})")
                     if missing_parts:
                         deny_reason = (
                             f"[GodKey Hard Gate] Worker subagent MUST read "
                             f"{' and '.join(missing_parts)} via {read_verb} before editing `{rel_posix}`."
                         )
-                elif not t_state.has_read_skill:
-                    if t_state.last_checkpoint_line > 0:
+                else:
+                    req_lead = pkg_ctx.required_standards_by_role.get("lead") or []
+                    missing_lead_std = _missing_required_standards("lead", pkg_ctx, t_state) if req_lead else []
+                    if not t_state.has_read_skill:
+                        if t_state.last_checkpoint_line > 0:
+                            std_tail = f" and required standards ({', '.join(missing_lead_std)})" if missing_lead_std else ""
+                            deny_reason = (
+                                "[GodKey Hard Gate] Context compaction (CHECKPOINT) occurred and GodKey Skill has not been re-read! "
+                                f"Blocked edit to `{rel_posix}`. Re-read `{skill_md_str}`{std_tail} and active `01-plan.md`/`02-progress.md` via {read_verb} first."
+                            )
+                        else:
+                            std_tail = f" and required standards ({', '.join(missing_lead_std)})" if missing_lead_std else ""
+                            deny_reason = (
+                                "[GodKey Hard Gate] This project uses `.godkey.json`, but GodKey Skill has not been read in this session! "
+                                f"Blocked edit to `{rel_posix}`. Read `{skill_md_str}`{std_tail} via {read_verb} and run `godkey_gate.py audit` first."
+                            )
+                    elif missing_lead_std:
+                        compact_note = " (re-read required after compaction)" if t_state.last_checkpoint_line > 0 else ""
                         deny_reason = (
-                            "[GodKey Hard Gate] Context compaction (CHECKPOINT) occurred and GodKey Skill has not been re-read! "
-                            f"Blocked edit to `{rel_posix}`. Re-read `{skill_md_str}` and active `01-plan.md`/`02-progress.md` via {read_verb} first."
-                        )
-                    else:
-                        deny_reason = (
-                            "[GodKey Hard Gate] This project uses `.godkey.json`, but GodKey Skill has not been read in this session! "
-                            f"Blocked edit to `{rel_posix}`. Read `{skill_md_str}` via {read_verb} and run `godkey_gate.py audit` first."
+                            f"[GodKey Hard Gate] Required project standards configured in `.godkey.json` have not all been read{compact_note}: "
+                            f"{', '.join(missing_lead_std)}. Read each via {read_verb} before editing `{rel_posix}`."
                         )
 
             if deny_reason is None and effective_role is None:
-                enforce_lead_hands_off = bool(guard_cfg.get("blockLeadSourceEdits", False)) or bool(
-                    pkg_ctx.orchestrator_packages
+                ble_cfg = guard_cfg.get("blockLeadSourceEdits", False)
+                enforce_lead_hands_off = (ble_cfg is True) or (
+                    ble_cfg == "orchestrator" and bool(pkg_ctx.orchestrator_packages)
                 )
                 if enforce_lead_hands_off and rel_posix:
                     rel_low = rel_posix.lower()
@@ -1915,7 +2417,7 @@ def handle_guard_event(
                             else "(.godkey.json guard.blockLeadSourceEdits=true)"
                         )
                         deny_reason = (
-                            f"[GodKey Orchestration Gate] Orchestrator mode is active {pkg_note}; Lead session MUST NOT edit business source `{rel_posix}` directly! "
+                            f"[GodKey Orchestration Gate] Lead source-edit lock is enabled {pkg_note}; Lead session MUST NOT edit business source `{rel_posix}` directly! "
                             f"{dispatch_hint} (or declare shared consolidation files on a standalone line in `01-plan.md` via `<!-- godkey-lead-owned: path -->`)."
                         )
 

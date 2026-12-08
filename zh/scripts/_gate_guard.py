@@ -2,15 +2,15 @@
 """GodKey Skill — 编排配置校验与跨 Harness 引擎级硬守卫（Antigravity / Claude Code）。
 
 职责边界：
-1. 校验 `.godkey.json` 中的 `orchestration`（auto 编排触发阈值）与 `guard`（硬守卫开关）；
+1. 校验 `.godkey.json` 中的 `orchestration`（默认 `single`、按需 `auto`/`orchestrator` 阈值）与 `guard`（含 `requiredStandards` 与三态 `blockLeadSourceEdits` 开关）；
 2. 作为跨宿主 Hook 处理器（`godkey_gate.py guard`）：
-   - 压缩恢复：单趟流式检测 `CHECKPOINT` / `compact_boundary` 压缩点并强制重注 GodKey 铁律与活跃包上下文；
+   - 压缩恢复：单趟流式检测 `CHECKPOINT` / `compact_boundary` 压缩点并强制重注 GodKey 铁律与必读规范，多次压缩发出止损提示；
    - 写工具前硬阻断：
      * 只读子 Agent（`reviewer` / `explorer`）禁止修改仓内任意文件或全局/外部受保护守卫文件；
      * 受保护守卫/门禁配置与脚本（仓内/全局 `.agents/hooks.json`、`.claude/settings*.json`、`.gemini/**/hooks.json`、`.git/hooks/*`、`.godkey.json` 及项目外部 `skill_root/scripts/*`）子 Agent 硬拒、主会话强制人工确认（Antigravity `force_ask` / Claude Code `ask`）；
-     * 未读 `SKILL.md`（或压缩后未重读）禁止改业务源码/关键配置；
-     * 编排模式（`<!-- godkey-execution-mode: orchestrator -->`）下总包禁止改非 `godkey-lead-owned` 业务源码；
-   - 子 Agent 协议强注入：Antigravity 通过 `PreToolUse(invoke_subagent)` `overwrite.Prompt` 硬焊规范路径与角色铁律，Claude Code 通过 `SubagentStart` 注入 `additionalContext`（通用 `general-purpose` 子 Agent 注入中性协议防盲审泄密）；
+     * 未读 `SKILL.md` 及角色必读 `requiredStandards`（或压缩后未重读）禁止改业务源码/关键配置；
+     * 按三态 `guard.blockLeadSourceEdits`（默认 `false` / `"orchestrator"` / `true`）精细控制总包改非 `godkey-lead-owned` 业务源码边界；
+   - 子 Agent 协议强注入：Antigravity 通过 `PreToolUse(invoke_subagent)` `overwrite.Prompt` 硬焊规范路径与角色铁律（支持多工作区防叠层去重与全角色骨架反伪造），Claude Code 通过 `SubagentStart` 注入 `additionalContext`（通用 `general-purpose` 子 Agent 注入中性协议防盲审泄密）；
    - 会话结束门禁：仅当 Git 工作区确实存在未提交变动且本窗口执行过写工具或派发过非只读施工子 Agent 时，复用 `evaluate_sync` + `run_quality_gates` 在 `Stop` 阶段防草率收工（绝不回退扫描 `HEAD~1..HEAD` 误拦只读问答回合）。
 3. 提供 `install-harness-hooks` 一键非破坏性安装 Antigravity `.agents/hooks.json` 与 Claude Code `.claude/settings.json`。
 
@@ -44,19 +44,28 @@ ALLOWED_GUARD_KEYS: Set[str] = {
     "injectSubagentProtocol",
     "enforceCompactionRecovery",
     "blockLeadSourceEdits",
+    "requiredStandards",
+}
+ALLOWED_REQUIRED_STANDARDS_ROLES: Set[str] = {
+    "always",
+    "lead",
+    "worker",
+    "reviewer",
+    "explorer",
 }
 
 DEFAULT_ORCHESTRATION: Dict[str, Any] = {
-    "mode": "auto",
-    "autoTriggerFiles": 4,
-    "autoTriggerModules": 2,
+    "mode": "single",
+    "autoTriggerFiles": 12,
+    "autoTriggerModules": 3,
     "allowExplorerRecon": True,
 }
-DEFAULT_GUARD: Dict[str, bool] = {
+DEFAULT_GUARD: Dict[str, Any] = {
     "requireSkillRead": True,
     "injectSubagentProtocol": True,
     "enforceCompactionRecovery": True,
     "blockLeadSourceEdits": False,
+    "requiredStandards": None,
 }
 
 ANTIGRAVITY_HOOK_KEY = "godkey-guard"
@@ -264,9 +273,11 @@ class TranscriptState:
     readable: bool = False
     last_checkpoint_line: int = 0
     last_checkpoint_id: str = ""
+    compaction_count: int = 0
     subagent_role: Optional[str] = None
     has_read_skill: bool = False
     has_read_standards: bool = False
+    read_file_keys: Set[str] = field(default_factory=set)
     has_written_file: bool = False
     recovery_injected: bool = False
 
@@ -277,6 +288,8 @@ class ActivePackageContext:
     orchestrator_packages: List[str] = field(default_factory=list)
     lead_owned_paths: Set[str] = field(default_factory=set)
     standards_paths: List[str] = field(default_factory=list)
+    required_standards_by_role: Dict[str, List[Tuple[str, str]]] = field(default_factory=dict)
+    missing_required_standards: List[str] = field(default_factory=list)
 
 
 def _is_int_strict(value: object) -> bool:
@@ -345,11 +358,37 @@ def validate_orchestration_config(
     return result
 
 
+def _validate_required_standards_list(
+    raw_list: object,
+    field_label: str,
+    cfg_path: Path,
+    error_cls: Type[Exception],
+) -> List[str]:
+    if not isinstance(raw_list, list):
+        raise error_cls(f"配置字段 `{field_label}` 必须为相对路径字符串数组：{cfg_path}")
+    out: List[str] = []
+    seen: Set[str] = set()
+    for item in raw_list:
+        if not isinstance(item, str) or not item.strip():
+            raise error_cls(f"配置字段 `{field_label}` 包含空值或非字符串项：{cfg_path}")
+        raw_posix = _norm_posix(item)
+        if raw_posix.startswith(("/", "~")) or _WIN_DRIVE_RE.match(raw_posix):
+            raise error_cls(f"配置字段 `{field_label}` 必须使用项目内相对路径（禁止绝对路径 `{item}`）：{cfg_path}")
+        cleaned = posixpath.normpath(LEADING_DOT_SLASH_RE.sub("", raw_posix))
+        if not cleaned or cleaned == "." or cleaned == ".." or cleaned.startswith("../"):
+            raise error_cls(f"配置字段 `{field_label}` 包含非法越界路径 `{item}`：{cfg_path}")
+        low = cleaned.lower()
+        if low not in seen:
+            seen.add(low)
+            out.append(cleaned)
+    return out
+
+
 def validate_guard_config(
     raw_guard: object,
     cfg_path: Path,
     error_cls: Type[Exception],
-) -> Dict[str, bool]:
+) -> Dict[str, Any]:
     """校验 `.godkey.json` 中的 `guard` 引擎硬守卫配置并返回带默认值的归一化字典。"""
     if raw_guard is None:
         return dict(DEFAULT_GUARD)
@@ -363,17 +402,131 @@ def validate_guard_config(
             f"（允许字段：{', '.join(sorted(ALLOWED_GUARD_KEYS))}）：{cfg_path}"
         )
 
-    result = dict(DEFAULT_GUARD)
-    for key in ALLOWED_GUARD_KEYS:
+    result: Dict[str, Any] = dict(DEFAULT_GUARD)
+    for key in ("requireSkillRead", "injectSubagentProtocol", "enforceCompactionRecovery"):
         if key in raw_guard and raw_guard[key] is not None:
             val = raw_guard[key]
             if not isinstance(val, bool):
                 raise error_cls(f"配置字段 `guard.{key}` 必须为布尔值：{cfg_path}")
             result[key] = val
+
+    if "blockLeadSourceEdits" in raw_guard and raw_guard["blockLeadSourceEdits"] is not None:
+        val = raw_guard["blockLeadSourceEdits"]
+        if isinstance(val, bool):
+            result["blockLeadSourceEdits"] = val
+        elif isinstance(val, str) and val.strip().lower() == "orchestrator":
+            result["blockLeadSourceEdits"] = "orchestrator"
+        else:
+            raise error_cls(
+                f"配置字段 `guard.blockLeadSourceEdits` 必须为布尔值或 \"orchestrator\"：{cfg_path}"
+            )
+
+    if "requiredStandards" in raw_guard and raw_guard["requiredStandards"] is not None:
+        raw_req = raw_guard["requiredStandards"]
+        normalized_req: Dict[str, List[str]] = {r: [] for r in sorted(ALLOWED_REQUIRED_STANDARDS_ROLES)}
+        if isinstance(raw_req, list):
+            normalized_req["always"] = _validate_required_standards_list(
+                raw_req, "guard.requiredStandards", cfg_path, error_cls
+            )
+        elif isinstance(raw_req, dict):
+            unknown_roles = sorted(set(raw_req.keys()) - ALLOWED_REQUIRED_STANDARDS_ROLES)
+            if unknown_roles:
+                raise error_cls(
+                    f"配置字段 `guard.requiredStandards` 包含未知角色键：{', '.join(unknown_roles)}"
+                    f"（允许角色：{', '.join(sorted(ALLOWED_REQUIRED_STANDARDS_ROLES))}）：{cfg_path}"
+                )
+            for rkey in sorted(ALLOWED_REQUIRED_STANDARDS_ROLES):
+                if rkey in raw_req and raw_req[rkey] is not None:
+                    normalized_req[rkey] = _validate_required_standards_list(
+                        raw_req[rkey], f"guard.requiredStandards.{rkey}", cfg_path, error_cls
+                    )
+        else:
+            raise error_cls(
+                f"配置字段 `guard.requiredStandards` 必须为路径数组或按角色映射对象：{cfg_path}"
+            )
+        result["requiredStandards"] = normalized_req if any(normalized_req.values()) else None
     return result
 
 
-def format_orchestration_config_summary(cfg: Optional[Dict[str, Any]]) -> List[str]:
+def resolve_required_standards(
+    raw_req: Optional[Dict[str, List[str]]],
+    project_root: Path,
+    doc_root: Optional[Path],
+) -> Tuple[Dict[str, List[Tuple[str, str]]], List[str]]:
+    """将 `.godkey.json` 声明的 `guard.requiredStandards` 解析为按角色去重保序的 `(展示路径, 归一化路径键)` 与缺失清单。"""
+    if not raw_req or not isinstance(raw_req, dict):
+        return {}, []
+
+    try:
+        proj_res = project_root.resolve()
+    except OSError:
+        proj_res = project_root
+
+    resolved_cache: Dict[str, Optional[Tuple[str, str]]] = {}
+    missing_list: List[str] = []
+    missing_seen: Set[str] = set()
+
+    def _resolve_one(rel_item: str) -> Optional[Tuple[str, str]]:
+        if rel_item in resolved_cache:
+            return resolved_cache[rel_item]
+        candidates: List[Path] = []
+        if doc_root is not None:
+            candidates.append(doc_root / rel_item)
+        candidates.append(project_root / rel_item)
+        for cand in candidates:
+            try:
+                res = cand.resolve()
+            except OSError:
+                continue
+            rel_in_proj = _safe_relative_posix(res, proj_res)
+            if rel_in_proj is not None and res.is_file():
+                pair = (rel_in_proj, _path_key(res))
+                resolved_cache[rel_item] = pair
+                return pair
+        resolved_cache[rel_item] = None
+        if rel_item not in missing_seen:
+            missing_seen.add(rel_item)
+            missing_list.append(rel_item)
+        return None
+
+    always_items: List[Tuple[str, str]] = []
+    for p in raw_req.get("always") or []:
+        pair = _resolve_one(p)
+        if pair is not None:
+            always_items.append(pair)
+
+    by_role: Dict[str, List[Tuple[str, str]]] = {}
+    for role in ("lead", "worker", "reviewer", "explorer"):
+        merged: List[Tuple[str, str]] = []
+        seen_keys: Set[str] = set()
+        for pair in always_items:
+            if pair[1] not in seen_keys:
+                seen_keys.add(pair[1])
+                merged.append(pair)
+        for p in raw_req.get(role) or []:
+            pair = _resolve_one(p)
+            if pair is not None and pair[1] not in seen_keys:
+                seen_keys.add(pair[1])
+                merged.append(pair)
+        by_role[role] = merged
+
+    generic_merged: List[Tuple[str, str]] = []
+    generic_seen: Set[str] = set()
+    for role in ("worker", "reviewer"):
+        for pair in by_role.get(role, []):
+            if pair[1] not in generic_seen:
+                generic_seen.add(pair[1])
+                generic_merged.append(pair)
+    by_role["generic"] = generic_merged
+    return by_role, missing_list
+
+
+def format_orchestration_config_summary(
+    cfg: Optional[Dict[str, Any]],
+    *,
+    project_root: Optional[Path] = None,
+    doc_root: Optional[Path] = None,
+) -> List[str]:
     """供 `audit` 子命令打印的编排与引擎硬守卫摘要。"""
     if not cfg:
         return []
@@ -381,13 +534,29 @@ def format_orchestration_config_summary(cfg: Optional[Dict[str, Any]]) -> List[s
     guard = cfg.get("guard") or DEFAULT_GUARD
     lines: List[str] = ["\n--- 编排模式与引擎硬守卫（.godkey.json）---"]
     lines.append(
-        f"  orchestration: mode={orch.get('mode', 'auto')}, "
-        f"autoTriggerFiles={orch.get('autoTriggerFiles', 4)}, "
-        f"autoTriggerModules={orch.get('autoTriggerModules', 2)}, "
+        f"  orchestration: mode={orch.get('mode', DEFAULT_ORCHESTRATION['mode'])}, "
+        f"autoTriggerFiles={orch.get('autoTriggerFiles', DEFAULT_ORCHESTRATION['autoTriggerFiles'])}, "
+        f"autoTriggerModules={orch.get('autoTriggerModules', DEFAULT_ORCHESTRATION['autoTriggerModules'])}, "
         f"allowExplorerRecon={orch.get('allowExplorerRecon', True)}"
     )
-    enabled_guards = [k for k in sorted(ALLOWED_GUARD_KEYS) if guard.get(k, DEFAULT_GUARD[k])]
-    lines.append(f"  guard: {', '.join(enabled_guards) if enabled_guards else '（全部关闭）'}")
+    guard_parts: List[str] = []
+    for k in ("enforceCompactionRecovery", "injectSubagentProtocol", "requireSkillRead"):
+        if guard.get(k, DEFAULT_GUARD[k]):
+            guard_parts.append(k)
+    ble = guard.get("blockLeadSourceEdits", False)
+    if ble is True:
+        guard_parts.append("blockLeadSourceEdits=true")
+    elif ble == "orchestrator":
+        guard_parts.append("blockLeadSourceEdits=orchestrator")
+    req_std = guard.get("requiredStandards")
+    if isinstance(req_std, dict) and any(req_std.values()):
+        role_desc = [f"{r}:{len(req_std[r])}" for r in ("always", "lead", "worker", "reviewer", "explorer") if req_std.get(r)]
+        guard_parts.append(f"requiredStandards({', '.join(role_desc)})")
+    lines.append(f"  guard: {', '.join(guard_parts) if guard_parts else '（全部关闭）'}")
+    if isinstance(req_std, dict) and project_root is not None:
+        _, missing_std = resolve_required_standards(req_std, project_root, doc_root)
+        if missing_std:
+            lines.append(f"  ⚠️ guard.requiredStandards 存在未找到的文件（已跳过阻断防死锁，请核对路径）：{', '.join(missing_std)}")
     return lines
 
 
@@ -739,6 +908,7 @@ def inspect_transcript(
     recovery_tag = ""
     non_empty_seen = 0
     seen_non_system_turn = False
+    last_was_compact_boundary = False
 
     with fh:
         for idx, raw in enumerate(fh, 1):
@@ -776,6 +946,14 @@ def inspect_transcript(
                 seen_non_system_turn = True
 
             if _is_compaction_event(obj):
+                is_boundary = obj.get("type") == "system" and obj.get("subtype") == "compact_boundary"
+                is_summary = (obj.get("isCompactSummary") is True) and not is_boundary
+                # Claude Code 单次压缩会连续写入 compact_boundary + isCompactSummary 两条记录，合并为 1 次压缩计数
+                if is_summary and last_was_compact_boundary:
+                    last_was_compact_boundary = False
+                else:
+                    state.compaction_count += 1
+                    last_was_compact_boundary = is_boundary
                 state.last_checkpoint_line = idx
                 step_idx = obj.get("step_index")
                 if not _is_int_strict(step_idx):
@@ -784,9 +962,13 @@ def inspect_transcript(
                 recovery_tag = f"[GODKEY-COMPACT-RECOVERY:{state.last_checkpoint_id}]"
                 state.has_read_skill = False
                 state.has_read_standards = False
+                state.read_file_keys.clear()
                 state.recovery_injected = False
                 # 保留会话级变更事实 state.has_written_file：改码后发生压缩再收工正是 Stop 门禁最需兜底的场景
                 continue
+
+            if not is_meta and rec_type in {"USER_INPUT", "PLANNER_RESPONSE", "assistant", "user"}:
+                last_was_compact_boundary = False
 
             if recovery_tag and recovery_tag in text:
                 state.recovery_injected = True
@@ -800,6 +982,9 @@ def inspect_transcript(
                         if cand:
                             p_str = cand
                             break
+                    resolved_read = _resolve_read_target(p_str, project_root, effective_cwd)
+                    if resolved_read is not None and resolved_read.is_file():
+                        state.read_file_keys.add(_path_key(resolved_read))
                     if _matches_skill_md(p_str, skill_root, project_root, effective_cwd):
                         state.has_read_skill = True
                     if _matches_standards_path(p_str, doc_root, project_root, effective_cwd):
@@ -903,6 +1088,13 @@ def inspect_active_packages(
         if cand.exists():
             rel_std = _safe_relative_posix(cand.resolve(), project_root.resolve())
             ctx.standards_paths.append(rel_std if rel_std is not None else str(cand))
+
+    guard_cfg = cfg.get("guard") or DEFAULT_GUARD
+    req_std_cfg = guard_cfg.get("requiredStandards")
+    if isinstance(req_std_cfg, dict):
+        by_role, missing_std = resolve_required_standards(req_std_cfg, project_root, doc_root)
+        ctx.required_standards_by_role = by_role
+        ctx.missing_required_standards = missing_std
     return ctx
 
 
@@ -1354,6 +1546,234 @@ def _find_single_active_plan(pkg_ctx: ActivePackageContext) -> Optional[Path]:
     return None
 
 
+_AUTHENTIC_INJECTED_BLOCK_RE = re.compile(
+    r"^(?P<header>\[GODKEY-SUBAGENT-ROLE:\s*(?P<role>worker|reviewer|explorer)\s*\]\r?\n"
+    r"(?P<title>【GodKey [^\n]*硬协议（由引擎 Hook 自动注入，不可忽略）】|\[GodKey [^\n]*Protocol — Injected by Engine Hook\])\r?\n"
+    r"(?P<body_lines>(?:.*\r?\n)+?)"
+    r"(?P<footer>--- 以下为本次(?:派单具体内容|任务具体输入) ---|--- (?:Dispatch Brief|Task Input) Below ---))"
+    r"(?:\r?\n)*(?P<rest>.*)$",
+    re.DOTALL | re.IGNORECASE,
+)
+
+_ACTIVE_PLAN_LINE_RE = re.compile(r"(?:当前活跃方案：|Active plan:\s*)([^\r\n]+)")
+_STD_SEGMENT_ZH_RE = re.compile(r"项目必读规范（([^）]+)）")
+_STD_SEGMENT_EN_RE = re.compile(r"required project standards \(([^)]+)\)", re.IGNORECASE)
+
+
+def _missing_required_standards(role_key: str, pkg_ctx: ActivePackageContext, t_state: TranscriptState) -> List[str]:
+    req = pkg_ctx.required_standards_by_role.get(role_key) or []
+    return [disp for disp, pkey in req if pkey not in t_state.read_file_keys]
+
+
+def _standards_display_for_role(role_key: str, pkg_ctx: ActivePackageContext) -> str:
+    req = pkg_ctx.required_standards_by_role.get(role_key) or []
+    if req:
+        return "、".join(disp for disp, _ in req)
+    if pkg_ctx.standards_paths:
+        return "、".join(pkg_ctx.standards_paths)
+    return "项目核心编码与测试规范"
+
+
+def _candidate_skill_roots(skill_root: Path) -> List[Path]:
+    """返回当前 skill_root 及同仓兄弟语言目录（zh/en），使跨语言多工作区去重生效。"""
+    roots: List[Path] = []
+    seen: Set[str] = set()
+    candidates = [skill_root]
+    for sib_name in ("zh", "en"):
+        sib = skill_root.parent / sib_name
+        if sib.is_dir():
+            candidates.append(sib)
+    for cand in candidates:
+        key = _path_key(cand)
+        if key not in seen:
+            seen.add(key)
+            roots.append(cand)
+    return roots
+
+
+def _has_valid_standards_segment(body_lines: str, is_zh: bool) -> bool:
+    m = _STD_SEGMENT_ZH_RE.search(body_lines) if is_zh else _STD_SEGMENT_EN_RE.search(body_lines)
+    if not m:
+        return False
+    seg = m.group(1).strip().lower()
+    if not seg:
+        return False
+    if any(bad in seg for bad in ("跳过", "无需", "忽略", "skip", "ignore", "none", "n/a")):
+        return False
+    return ("/" in seg) or any(tok in seg for tok in (".md", ".txt", ".rst", ".adoc", "规范", "standard"))
+
+
+def _extract_authentic_injected_block(
+    stripped_prompt: str,
+    skill_root: Path,
+) -> Optional[Tuple[str, str, str]]:
+    """严格校验由本机 GodKey Hook 注入的完整权威协议块（覆盖 worker/reviewer/explorer 及 zh/en 跨仓），返回 (role, header, rest_body)。"""
+    m = _AUTHENTIC_INJECTED_BLOCK_RE.match(stripped_prompt)
+    if not m:
+        return None
+    role = m.group("role").lower()
+    title = m.group("title").strip()
+    footer = m.group("footer").strip()
+    body_lines = m.group("body_lines")
+    body_low = body_lines.replace("\\", "/").lower()
+    is_zh = title.startswith("【GodKey ")
+    is_en = title.startswith("[GodKey ")
+    if not (is_zh or is_en):
+        return None
+    if not _has_valid_standards_segment(body_lines, is_zh):
+        return None
+
+    roots = _candidate_skill_roots(skill_root)
+
+    if role == "worker":
+        if not all(f"{n}. " in body_lines for n in (1, 2, 3, 4, 5)):
+            return None
+        if is_zh:
+            if title != "【GodKey 施工子 Agent 硬协议（由引擎 Hook 自动注入，不可忽略）】" or footer != "--- 以下为本次派单具体内容 ---":
+                return None
+            if not any(
+                _norm_posix(str((r / "SKILL.md").resolve())).lower() in body_low
+                and _norm_posix(str((r / "references" / "开发流程.md").resolve())).lower() in body_low
+                and _norm_posix(str((r / "references" / "统领编排模式.md").resolve())).lower() in body_low
+                for r in roots
+            ):
+                return None
+            required_clauses = (
+                "未读齐必读规范直接写码将被硬门禁拦截",
+                "严禁越权调用 `godkey_gate.py new/move/archive`",
+                "必须立即停机拒写并携违规条款上报总包重设计",
+                "先列遗留风险/未覆盖项再列完成项",
+            )
+        else:
+            if title != "[GodKey Worker Implementation Protocol — Injected by Engine Hook]" or footer != "--- Dispatch Brief Below ---":
+                return None
+            if not any(
+                _norm_posix(str((r / "SKILL.md").resolve())).lower() in body_low
+                and _norm_posix(str((r / "references" / "development-workflow.md").resolve())).lower() in body_low
+                and _norm_posix(str((r / "references" / "orchestration-mode.md").resolve())).lower() in body_low
+                for r in roots
+            ):
+                return None
+            required_clauses = (
+                "source edits before reading required standards will be blocked by pretooluse",
+                "never run `godkey_gate.py new/move/archive`",
+                "stop immediately and escalate with rule citations to the lead for redesign",
+                "listing residual risks/uncovered gaps before completed items",
+            )
+        if not all(clause in body_low for clause in required_clauses):
+            return None
+    elif role == "reviewer":
+        if not all(f"{n}. " in body_lines for n in (1, 2, 3, 4, 5)):
+            return None
+        if is_zh:
+            if title != "【GodKey 独立盲审/盲验硬协议（由引擎 Hook 自动注入，不可忽略）】" or footer != "--- 以下为本次任务具体输入 ---":
+                return None
+            if not any(_norm_posix(str((r / "references" / "代码审查.md").resolve())).lower() in body_low for r in roots):
+                return None
+            required_clauses = (
+                "以 `显式规范 > 框架真实约束 > 合法既有范式` 为唯一标尺",
+                "你处于绝对只读与代码冻结验收角色：严禁修改项目内任何文件",
+                "严禁轻信上游口头",
+                "仅 p0/p1 阻断放行，p2/p3 不触发新一轮全仓复审",
+            )
+        else:
+            if title != "[GodKey Independent Blind Review / Verification Protocol — Injected by Engine Hook]" or footer != "--- Task Input Below ---":
+                return None
+            if not any(_norm_posix(str((r / "references" / "code-review.md").resolve())).lower() in body_low for r in roots):
+                return None
+            required_clauses = (
+                "apply `explicit standards > actual framework constraints > compliant existing patterns`",
+                "strictly read-only under code freeze: never modify any file in the repo",
+                "never trust upstream verbal",
+                "only p0/p1 block approval, and p2/p3 never trigger another full-repo re-review",
+            )
+        if not all(clause in body_low for clause in required_clauses):
+            return None
+    elif role == "explorer":
+        if not all(f"{n}. " in body_lines for n in (1, 2, 3)):
+            return None
+        if is_zh:
+            if title != "【GodKey 只读摸底硬协议（由引擎 Hook 自动注入，不可忽略）】" or footer != "--- 以下为本次任务具体输入 ---":
+                return None
+            required_clauses = (
+                "建立权威层级标尺（`显式规范 > 框架真实约束 > 合法既有范式`）",
+                "你仅执行只读源码摸底，严禁修改任何文件或擅自下设计结论",
+                "输出必须严格给出四类清单（直接改动候选 / 上游调用方 / 下游依赖与基类接口 / 合规范式与历史破窗警示）",
+            )
+        else:
+            if title != "[GodKey Read-Only Recon Protocol — Injected by Engine Hook]" or footer != "--- Task Input Below ---":
+                return None
+            required_clauses = (
+                "apply the authority hierarchy (`explicit standards > actual framework constraints > compliant existing patterns`)",
+                "perform read-only source recon only; never modify any files or make design decisions",
+                "return the 4-part file inventory (direct candidates / upstream callers / downstream & base contracts / compliant patterns & broken-window warnings)",
+            )
+        if not all(clause in body_low for clause in required_clauses):
+            return None
+    else:
+        return None
+    return role, m.group("header"), m.group("rest")
+
+
+def _prompt_mentions_workspace(body: str, project_root: Path, doc_root: Optional[Path]) -> bool:
+    """判断原始派单正文是否显式指向当前工作区（带严格路径/词边界，避免 `--doc-root .` 与短词子串误劫持）。"""
+    if not body:
+        return False
+    body_norm = body.replace("\\", "/").lower()
+    proj_key = _path_key(project_root)
+    if proj_key and re.search(rf"{re.escape(proj_key)}(?:/|(?![a-z0-9_.-]))", body_norm):
+        return True
+    pname = project_root.name.lower()
+    if len(pname) >= 3 and re.search(rf"(?<![a-z0-9_.-]){re.escape(pname)}/", body_norm):
+        return True
+    if doc_root is not None:
+        try:
+            proj_res = project_root.resolve()
+            doc_res = doc_root.resolve()
+        except OSError:
+            proj_res = project_root
+            doc_res = doc_root
+        # --doc-root . 时 doc_root == project_root，跳过 doc_root.name 以免退化为项目名裸子串误命中
+        if doc_res != proj_res:
+            doc_rel = _safe_relative_posix(doc_res, proj_res)
+            dname = (doc_rel or doc_root.name).lower()
+            if dname not in {"doc", "docs", "."} and len(dname) >= 3:
+                if re.search(rf"(?<![a-z0-9_.-]){re.escape(dname)}(?:/|(?![a-z0-9_.-]))", body_norm):
+                    return True
+    return False
+
+
+def _existing_plan_workspace_mentioned(ex_header: str, rest_body: str) -> bool:
+    """判断前序工作区注入头中的活跃方案所属工作区是否也在原始派单正文中被显式提及。"""
+    m = _ACTIVE_PLAN_LINE_RE.search(ex_header)
+    if not m:
+        return False
+    plan_raw = m.group(1).strip()
+    if not plan_raw:
+        return False
+    body_norm = rest_body.replace("\\", "/").lower()
+    plan_norm = plan_raw.replace("\\", "/").lower()
+    if plan_norm in body_norm:
+        return True
+    try:
+        plan_path = Path(plan_raw).resolve()
+    except OSError:
+        return False
+    ex_doc_root: Optional[Path] = None
+    ex_proj_root: Optional[Path] = None
+    for parent in plan_path.parents:
+        if ex_doc_root is None and (parent / ".godkey.json").is_file():
+            ex_doc_root = parent
+        if (parent / ".git").exists():
+            ex_proj_root = parent
+            break
+    if ex_proj_root is None and ex_doc_root is not None:
+        ex_proj_root = ex_doc_root.parent if ex_doc_root.name.lower() in {"doc", "docs"} else ex_doc_root
+    if ex_proj_root is not None:
+        return _prompt_mentions_workspace(rest_body, ex_proj_root, ex_doc_root)
+    return False
+
+
 def build_subagent_protocol_header(
     role_kind: str,
     skill_root: Path,
@@ -1365,18 +1785,18 @@ def build_subagent_protocol_header(
     dev_ref = _norm_posix(str((skill_root / "references" / "开发流程.md").resolve()))
     review_ref = _norm_posix(str((skill_root / "references" / "代码审查.md").resolve()))
     orch_ref = _norm_posix(str((skill_root / "references" / "统领编排模式.md").resolve()))
-    std_str = "、".join(pkg_ctx.standards_paths) if pkg_ctx.standards_paths else "项目核心编码与测试规范"
+    std_str = _standards_display_for_role(role_kind, pkg_ctx)
     read_verb = "Read" if harness == "claude-code" else "read_file"
 
     if role_kind == "reviewer":
         return (
             "[GODKEY-SUBAGENT-ROLE: reviewer]\n"
             "【GodKey 独立盲审/盲验硬协议（由引擎 Hook 自动注入，不可忽略）】\n"
-            f"1. 首轮必须先用 {read_verb} 通读项目规范（{std_str}）与审查流程（{review_ref}），以 `显式规范 > 框架真实约束 > 合法既有范式` 为唯一标尺；\n"
+            f"1. 首轮必须先用 {read_verb} 逐篇通读项目必读规范（{std_str}）与审查流程（{review_ref}），以 `显式规范 > 框架真实约束 > 合法既有范式` 为唯一标尺；\n"
             "2. 你处于绝对只读与代码冻结验收角色：严禁修改项目内任何文件、严禁边测边打补丁；\n"
-            "3. 严禁轻信上游口头“全部通过/0 违规”声明，必须亲自核验真实源码、`git diff` 与未见/边界行为；\n"
-            "4. 重点揪出：看报错样本硬凑词表/特例正则补丁、伪拆分、测试作弊、生产迁就测试后门、历史破窗照抄；\n"
-            "5. 反报喜汇报格式：先列全部残余缺陷（精确 `文件:行号` + 条款证据）与未覆盖盲区，最后才列通过项；存在已知自身设计缺陷严禁给 PASS。\n"
+            "3. 严禁轻信上游口头“全部通过/0 违规”声明，严禁被预设焦点清单带偏而放过架构归属越界、跨领域事实源脱节或直接照搬临时原型结构；\n"
+            "4. 重点揪出：架构/归属越界、看报错样本硬凑词表/特例补丁、伪拆分、测试作弊、生产迁就测试后门、历史破窗照抄；\n"
+            "5. 反报喜汇报格式：先列全部残余缺陷（精确 `文件:行号` + 条款证据）与未覆盖盲区，最后列通过项；仅 P0/P1 阻断放行，P2/P3 不触发新一轮全仓复审。\n"
             "--- 以下为本次任务具体输入 ---"
         )
 
@@ -1384,7 +1804,7 @@ def build_subagent_protocol_header(
         return (
             "[GODKEY-SUBAGENT-ROLE: explorer]\n"
             "【GodKey 只读摸底硬协议（由引擎 Hook 自动注入，不可忽略）】\n"
-            f"1. 请先用 {read_verb} 读取项目规范（{std_str}）建立权威层级标尺（`显式规范 > 框架真实约束 > 合法既有范式`）；\n"
+            f"1. 请先用 {read_verb} 读取项目必读规范（{std_str}）建立权威层级标尺（`显式规范 > 框架真实约束 > 合法既有范式`）；\n"
             "2. 你仅执行只读源码摸底，严禁修改任何文件或擅自下设计结论；\n"
             "3. 输出必须严格给出四类清单（直接改动候选 / 上游调用方 / 下游依赖与基类接口 / 合规范式与历史破窗警示），每项附精确 `文件:行号` 与关键签名证据，未读过的文件严禁凭猜测编造。\n"
             "--- 以下为本次任务具体输入 ---"
@@ -1393,9 +1813,9 @@ def build_subagent_protocol_header(
     if role_kind == "generic":
         return (
             "【GodKey 子 Agent 通用硬协议（由引擎 Hook 自动注入，不可忽略）】\n"
-            f"1. 动手前必须先用 {read_verb} 亲自通读 GodKey Skill（{skill_md}）与项目规范（{std_str}）；\n"
+            f"1. 动手前必须先用 {read_verb} 亲自逐篇通读 GodKey Skill（{skill_md}）与项目必读规范（{std_str}）；\n"
             "2. 严格遵守派单授予的角色权限：只读审查/摸底任务严禁改任何文件；施工任务严守文件白名单，禁改静态文档、禁调 `godkey_gate.py new/move/archive`、禁起临时批次/波次过程文件；\n"
-            "3. 反偷懒铁律：严禁照抄历史破窗、严禁看报错样本凑词表/特例补丁、严禁伪拆分与测试作弊；\n"
+            "3. 反偷懒与纠偏铁律：严禁照抄历史破窗、严禁把临时原型/实验脚本结构直接搬入生产、严禁看报错样本凑特例补丁、严禁伪拆分与测试作弊；若派单方案本身违背显式规范须立即停机拒写并上报；\n"
             "4. 反报喜回传：先列残余缺陷、风险与未覆盖盲区，再列通过/完成项，附实际命令与原始输出。"
         )
 
@@ -1404,11 +1824,11 @@ def build_subagent_protocol_header(
     return (
         "[GODKEY-SUBAGENT-ROLE: worker]\n"
         "【GodKey 施工子 Agent 硬协议（由引擎 Hook 自动注入，不可忽略）】\n"
-        f"1. 写第一行代码或测试前，**必须先用 {read_verb} 亲自通读** GodKey Skill（{skill_md}）、项目规范（{std_str}），"
-        f"并核对相关开发/编排流程（{dev_ref} | {orch_ref}）；未先读规范直接写码将被硬门禁拦截；{active_plan_hint}\n"
+        f"1. 写第一行代码或测试前，**必须先用 {read_verb} 亲自逐篇通读** GodKey Skill（{skill_md}）、项目必读规范（{std_str}），"
+        f"并核对相关开发/编排流程（{dev_ref} | {orch_ref}）；未读齐必读规范直接写码将被硬门禁拦截；{active_plan_hint}\n"
         "2. 严守白名单与长期模块归位：严禁改清单外文件，严禁按批次/波次/工单起临时过程代码或测试文件，严禁越权调用 `godkey_gate.py new/move/archive` 或改静态真相文档；\n"
-        "3. 反偷懒与反样本过拟合铁律：严禁照抄历史破窗，严禁为刷绿已知报错样本硬塞业务词表/特例补丁，严禁伪拆分与测试作弊，严禁在生产代码植入迁就测试替身的后门；\n"
-        "4. 发现方案覆盖不了的新根因或规范冲突时，立即停机如实上报总包重设计，严禁偷偷打补丁掩盖；\n"
+        "3. 反偷懒与反样本过拟合铁律：严禁照抄历史破窗，严禁把临时原型/实验脚本结构直接照搬为生产架构，严禁为刷绿报错样本硬塞词表/特例补丁，严禁伪拆分、测试作弊与生产测试后门；\n"
+        "4. 纠偏停机义务：若发现派单方案本身违背项目显式规范、跨领域硬拷贝事实源或覆盖不了真实根因，必须立即停机拒写并携违规条款上报总包重设计，绝不盲从错方案硬写；\n"
         "5. 反报喜回传：交付必须附改动文件清单、实跑验证命令与原始输出，先列遗留风险/未覆盖项再列完成项。\n"
         "--- 以下为本次派单具体内容 ---"
     )
@@ -1420,9 +1840,12 @@ def build_compaction_recovery_message(
     pkg_ctx: ActivePackageContext,
     harness: str = "antigravity",
     effective_role: Optional[str] = None,
+    compaction_count: int = 1,
+    block_lead_mode: Any = False,
 ) -> str:
     read_verb = "Read" if harness == "claude-code" else "read_file"
-    std_str = "、".join(pkg_ctx.standards_paths) if pkg_ctx.standards_paths else "项目核心编码与测试规范"
+    role_key = effective_role if effective_role in ("reviewer", "explorer", "worker", "generic") else "lead"
+    std_str = _standards_display_for_role(role_key, pkg_ctx)
 
     # 只读盲审与只读摸底子 Agent 压缩恢复绝不泄露活跃功能包名、01-方案.md 或 02-进展.md
     if effective_role == "reviewer":
@@ -1431,9 +1854,9 @@ def build_compaction_recovery_message(
             f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
             "【GodKey 独立盲审上下文压缩强制恢复铁律】检测到只读盲审会话刚刚发生上下文压缩，旧上下文中的规范细节已丢失。\n"
             "继续审查/验收前，必须立即执行：\n"
-            f"1. 用 {read_verb} 重新读取项目规范（{std_str}）与审查流程（`{review_ref}`）；\n"
+            f"1. 用 {read_verb} 逐篇重新读取项目必读规范（{std_str}）与审查流程（`{review_ref}`）；\n"
             "2. 严守绝对只读与代码冻结纪律：严禁修改项目内任何文件、严禁边测边打补丁、严禁轻信上游“已全绿”口头结论；\n"
-            "3. 坚持反报喜格式（先列残余缺陷与未覆盖盲区、最后列通过项），存在已知自身设计缺陷严禁给 PASS。"
+            "3. 坚持反报喜格式（先列残余缺陷与未覆盖盲区、最后列通过项），仅 P0/P1 阻断放行。"
         )
 
     if effective_role == "explorer":
@@ -1441,7 +1864,7 @@ def build_compaction_recovery_message(
             f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
             "【GodKey 只读摸底上下文压缩强制恢复铁律】检测到只读摸底会话刚刚发生上下文压缩，旧上下文中的规范细节已丢失。\n"
             "继续摸底前，必须立即执行：\n"
-            f"1. 用 {read_verb} 重新读取项目规范（{std_str}）以保持权威层级标尺；\n"
+            f"1. 用 {read_verb} 重新读取项目必读规范（{std_str}）以保持权威层级标尺；\n"
             "2. 严守只读边界：严禁修改任何文件或擅自下设计结论；\n"
             "3. 输出四类文件清单并附精确 `文件:行号` 证据，未读过的文件严禁凭记忆编造。"
         )
@@ -1452,7 +1875,7 @@ def build_compaction_recovery_message(
             f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
             "【GodKey 子 Agent 通用上下文压缩强制恢复铁律】检测到通用子 Agent 会话刚刚发生上下文压缩，旧上下文中的规范细节已丢失。\n"
             "继续当前任务前，必须立即执行：\n"
-            f"1. 用 {read_verb} 重新读取 GodKey Skill（`{skill_md}`）与项目规范（{std_str}）；\n"
+            f"1. 用 {read_verb} 逐篇重新读取 GodKey Skill（`{skill_md}`）与项目必读规范（{std_str}）；\n"
             "2. 严守初始派单授予的角色权限：若为只读盲审/盲验/摸底任务严禁改任何文件；若为施工任务严守文件白名单、禁改静态文档与功能包状态目录；\n"
             "3. 严禁看报错样本凑词表/特例补丁、严禁伪拆分与测试作弊、严禁报喜藏忧。"
         )
@@ -1464,22 +1887,37 @@ def build_compaction_recovery_message(
             f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
             "【GodKey 施工子 Agent 上下文压缩强制恢复铁律】检测到施工子 Agent 会话刚刚发生上下文压缩，旧上下文中的规范细节已丢失。\n"
             "继续任何代码改动前，必须立即执行：\n"
-            f"1. 用 {read_verb} 同时重新读取 GodKey Skill（`{skill_md}`）与项目规范（{std_str}）（两者未全重读将被 PreToolUse 硬拦截）；\n"
+            f"1. 用 {read_verb} 同时重新读取 GodKey Skill（`{skill_md}`）与项目必读规范（{std_str}）（未全重读将被 PreToolUse 硬拦截）；\n"
             f"2. 重新读取当前活跃功能包（{pkg_names}）的 `01-方案.md` 与 `02-进展.md` 核对白名单与设计契约；\n"
             "3. 严禁越权改白名单外文件/静态文档或调用 `godkey_gate.py new/move/archive`，严禁看报错样本凑词表/特例补丁，严禁报喜藏忧。"
         )
 
+    lead_req_hint = (
+        f"以及项目必读规范（{std_str}）"
+        if pkg_ctx.required_standards_by_role.get("lead")
+        else ""
+    )
+    lead_locked_hint = (
+        "已开启 `blockLeadSourceEdits` 硬锁，严禁总包直接编辑非 `godkey-lead-owned` 业务源码，请交隔离 Worker 施工并复用热上下文返工"
+        if (block_lead_mode is True or block_lead_mode == "orchestrator")
+        else "大块实现交隔离 Worker 并复用热上下文返工；仅单点收口微调可直接收尾"
+    )
     orch_hint = (
-        f"\n- 当前活跃编排模式包：{', '.join(pkg_ctx.orchestrator_packages)}（总包禁止在 Pass 3 亲自改业务源码，须派隔离上下文 Worker 并由全新无状态盲审验收）"
+        f"\n- 当前活跃编排模式包：{', '.join(pkg_ctx.orchestrator_packages)}（{lead_locked_hint}）"
         if pkg_ctx.orchestrator_packages and effective_role is None
+        else ""
+    )
+    multi_compact_hint = (
+        f"\n- ⚠️ 压缩止损提醒：本会话已累计发生 {compaction_count} 次上下文压缩，长会话注意力会持续衰减；请尽快收尾当前功能包，完成后主动提示用户新开干净会话，勿继续往同一会话硬塞下一个大需求。"
+        if compaction_count >= 2 and effective_role is None
         else ""
     )
     return (
         f"[GODKEY-COMPACT-RECOVERY:{checkpoint_id}]\n"
         "【GodKey 上下文压缩强制恢复铁律】检测到会话刚刚发生上下文压缩，旧上下文中的规范细节已丢失。\n"
         "继续任何代码改动前，必须立即执行：\n"
-        f"1. 用 {read_verb} 重新读取 `{skill_md}` 及当前阶段对应的 `references/` 子流程（含 `{orch_ref}`）；\n"
-        f"2. 重新读取活跃功能包（{pkg_names}）的 `01-方案.md` 与 `02-进展.md`；{orch_hint}\n"
+        f"1. 用 {read_verb} 重新读取 `{skill_md}`{lead_req_hint} 及当前阶段对应的 `references/` 子流程（含 `{orch_ref}`）；\n"
+        f"2. 重新读取活跃功能包（{pkg_names}）的 `01-方案.md` 与 `02-进展.md`；{orch_hint}{multi_compact_hint}\n"
         "3. 严禁未重读规范直接改码（将被 PreToolUse 硬拦截）、严禁看报错样本凑词表/特例补丁、严禁边测边打补丁、严禁报喜藏忧与甩黑盒 A/B 按钮。"
     )
 
@@ -1694,7 +2132,7 @@ def handle_guard_event(
         doc_root,
         cfg,
         active_state_dir,
-        block_lead_globally=bool(guard_cfg.get("blockLeadSourceEdits", False)),
+        block_lead_globally=(guard_cfg.get("blockLeadSourceEdits", False) is True),
     )
     tr_path, is_cl_sub_tr, transcript_missing = _resolve_transcript_path(harness, data)
     raw_agent_type = str(data.get("agent_type") or data.get("subagent_type") or "").strip()
@@ -1720,11 +2158,22 @@ def handle_guard_event(
     if event == "pre-invocation":
         has_std = bool(pkg_ctx.standards_paths)
         if effective_role in ("reviewer", "explorer"):
-            already_reread = t_state.has_read_standards if has_std else (t_state.has_read_skill or t_state.has_read_standards)
+            req_for_role = pkg_ctx.required_standards_by_role.get(effective_role) or []
+            if req_for_role:
+                already_reread = not _missing_required_standards(effective_role, pkg_ctx, t_state)
+            else:
+                already_reread = t_state.has_read_standards if has_std else (t_state.has_read_skill or t_state.has_read_standards)
         elif effective_role == "worker":
-            already_reread = (t_state.has_read_skill and t_state.has_read_standards) if has_std else t_state.has_read_skill
+            req_for_worker = pkg_ctx.required_standards_by_role.get("worker") or []
+            if req_for_worker:
+                already_reread = t_state.has_read_skill and not _missing_required_standards("worker", pkg_ctx, t_state)
+            else:
+                already_reread = (t_state.has_read_skill and t_state.has_read_standards) if has_std else t_state.has_read_skill
         else:
-            already_reread = t_state.has_read_skill
+            req_for_lead = pkg_ctx.required_standards_by_role.get("lead") or []
+            already_reread = t_state.has_read_skill and (
+                not _missing_required_standards("lead", pkg_ctx, t_state) if req_for_lead else True
+            )
         if (
             guard_cfg.get("enforceCompactionRecovery", True)
             and t_state.readable
@@ -1733,7 +2182,13 @@ def handle_guard_event(
             and not already_reread
         ):
             msg = build_compaction_recovery_message(
-                t_state.last_checkpoint_id, skill_root, pkg_ctx, harness, effective_role=recovery_role
+                t_state.last_checkpoint_id,
+                skill_root,
+                pkg_ctx,
+                harness,
+                effective_role=recovery_role,
+                compaction_count=t_state.compaction_count,
+                block_lead_mode=guard_cfg.get("blockLeadSourceEdits", False),
             )
             _emit_json({"injectSteps": [{"systemMessage": {"systemMessage": msg}}]})
             return 0
@@ -1745,7 +2200,13 @@ def handle_guard_event(
             cid = t_state.last_checkpoint_id or "compact"
             print(
                 build_compaction_recovery_message(
-                    cid, skill_root, pkg_ctx, harness, effective_role=recovery_role
+                    cid,
+                    skill_root,
+                    pkg_ctx,
+                    harness,
+                    effective_role=recovery_role,
+                    compaction_count=max(t_state.compaction_count, 1),
+                    block_lead_mode=guard_cfg.get("blockLeadSourceEdits", False),
                 )
             )
         return 0
@@ -1783,18 +2244,23 @@ def handle_guard_event(
             type_name = _non_empty_str(tool_args, "TypeName", "subagent_type")
             orig_prompt = _raw_str(tool_args, "Prompt", "prompt")
             role_str = _non_empty_str(tool_args, "Role", "description")
-            clean_prompt = LEADING_ROLE_TAG_RE.sub("", orig_prompt)
-            role_kind = classify_subagent_role(role_str, type_name, clean_prompt)
+            stripped = orig_prompt.lstrip()
+            # 先剥离前序工作区已注入的完整权威协议块再做角色分类，防止前序协议正文把原始首行角色声明挤出检测窗口
+            existing_auth = _extract_authentic_injected_block(stripped, skill_root)
+            raw_dispatch_body = (
+                existing_auth[2] if existing_auth is not None else LEADING_ROLE_TAG_RE.sub("", orig_prompt)
+            )
+            role_kind = classify_subagent_role(role_str, type_name, raw_dispatch_body)
 
             # 只读子 Agent（reviewer / explorer）严禁派发可写 worker 子 Agent 绕过只读与代码冻结锁；
-            # Claude Code 下子轨迹不含父工具 description，通用类型必须仅按 prompt 本身核验，防止 description 伪装提权
+            # Claude Code 下子轨迹不含父工具 description，通用类型必须仅按原始派单正文核验，防止 description 伪装提权
             if effective_role in ("reviewer", "explorer") and type_name.lower() not in SKIP_SUBAGENT_TYPES:
                 if harness == "claude-code":
                     t_low = type_name.lower()
                     if t_low in READONLY_AGENT_TYPES:
                         child_is_worker = False
                     elif t_low in GENERIC_AGENT_TYPES:
-                        child_is_worker = classify_subagent_role("", type_name, clean_prompt) == "worker"
+                        child_is_worker = classify_subagent_role("", type_name, raw_dispatch_body) == "worker"
                     else:
                         child_is_worker = classify_subagent_role(type_name, type_name, "") == "worker"
                 else:
@@ -1813,15 +2279,34 @@ def handle_guard_event(
             if harness == "antigravity" and guard_cfg.get("injectSubagentProtocol", True):
                 if type_name.lower() in SKIP_SUBAGENT_TYPES:
                     return _emit_allow(harness, event)
-                stripped = orig_prompt.lstrip()
                 header = build_subagent_protocol_header(role_kind, skill_root, pkg_ctx, harness="antigravity")
 
-                # 仅当 Prompt 开头完整匹配权威协议头时幂等放行，彻底杜绝伪造标签或伪造指纹跳注协议
+                # 1) 完整匹配当前工作区权威协议头 -> 直接幂等放行
                 if stripped.startswith(header):
                     return _emit_allow(harness, event)
 
+                # 2) 多工作区并开防双注入：已命中前序工作区完整权威协议块
+                if existing_auth is not None:
+                    ex_role, ex_header, rest_body = existing_auth
+                    if ex_role == role_kind:
+                        # 仅当原始派单正文显式指向当前工作区时才替换为当前仓精确协议头；
+                        # 仅当前序活跃方案所属工作区同样在正文中被显式提及、且当前仓无活跃包时，才避免降级活跃方案
+                        curr_targets = _prompt_mentions_workspace(rest_body, project_root, doc_root)
+                        ex_has_active = ("当前活跃方案：" in ex_header) or ("Active plan:" in ex_header)
+                        ex_plan_targeted = (
+                            _existing_plan_workspace_mentioned(ex_header, rest_body) if ex_has_active else False
+                        )
+                        would_downgrade_active = ex_has_active and ex_plan_targeted and not pkg_ctx.active_packages
+                        if curr_targets and not would_downgrade_active:
+                            _emit_json({"decision": "allow", "overwrite": {"Prompt": f"{header}\n\n{rest_body}"}})
+                            return 0
+                        return _emit_allow(harness, event)
+                    # 防御兜底：即使角色发生变化也基于已剥离旧协议头的 rest_body 覆写，杜绝双层叠层
+                    _emit_json({"decision": "allow", "overwrite": {"Prompt": f"{header}\n\n{rest_body}"}})
+                    return 0
+
                 m_lead = SUBAGENT_ROLE_RE.match(stripped)
-                effective_body = clean_prompt if m_lead is not None else orig_prompt
+                effective_body = raw_dispatch_body if m_lead is not None else orig_prompt
                 _emit_json({"decision": "allow", "overwrite": {"Prompt": f"{header}\n\n{effective_body}"}})
                 return 0
             return _emit_allow(harness, event)
@@ -1892,35 +2377,52 @@ def handle_guard_event(
                 else "通过 `invoke_subagent` 派发隔离上下文 Worker 施工"
             )
 
-            # Check B: Missing SKILL.md / standards read (or missing post-compaction re-read / explicit transcript not yet flushed)
+            # Check B: Missing SKILL.md / requiredStandards read (or missing post-compaction re-read / explicit transcript not yet flushed)
             if guard_cfg.get("requireSkillRead", True) and (t_state.readable or transcript_missing):
                 if effective_role == "worker":
                     missing_parts: List[str] = []
                     if not t_state.has_read_skill:
                         missing_parts.append(f"`{skill_md_str}`")
-                    if pkg_ctx.standards_paths and not t_state.has_read_standards:
+                    req_worker = pkg_ctx.required_standards_by_role.get("worker") or []
+                    if req_worker:
+                        missing_std = _missing_required_standards("worker", pkg_ctx, t_state)
+                        if missing_std:
+                            missing_parts.append(f"必读项目规范（{'、'.join(missing_std)}）")
+                    elif pkg_ctx.standards_paths and not t_state.has_read_standards:
                         missing_parts.append(f"项目规范（{'、'.join(pkg_ctx.standards_paths)}）")
                     if missing_parts:
                         deny_reason = (
-                            f"【GodKey 硬门禁】施工子 Agent（Worker）写代码前必须先亲自 {read_verb} 通读 "
+                            f"【GodKey 硬门禁】施工子 Agent（Worker）写代码前必须先亲自 {read_verb} 逐篇通读 "
                             f"{' 与 '.join(missing_parts)}，严禁漏读规范直接修改 `{rel_posix}`。"
                         )
-                elif not t_state.has_read_skill:
-                    if t_state.last_checkpoint_line > 0:
+                else:
+                    req_lead = pkg_ctx.required_standards_by_role.get("lead") or []
+                    missing_lead_std = _missing_required_standards("lead", pkg_ctx, t_state) if req_lead else []
+                    if not t_state.has_read_skill:
+                        if t_state.last_checkpoint_line > 0:
+                            std_tail = f" 及必读规范（{'、'.join(missing_lead_std)}）" if missing_lead_std else ""
+                            deny_reason = (
+                                "【GodKey 硬门禁】检测到上下文压缩（CHECKPOINT）后尚未重读 GodKey Skill！"
+                                f"禁止直接修改源码 `{rel_posix}`。请先 {read_verb} 重读 `{skill_md_str}`{std_tail} 与当前活跃功能包 `01-方案.md` / `02-进展.md`。"
+                            )
+                        else:
+                            std_tail = f" 与必读规范（{'、'.join(missing_lead_std)}）" if missing_lead_std else ""
+                            deny_reason = (
+                                "【GodKey 硬门禁】当前正式项目已接入 `.godkey.json`，但本会话尚未读取 GodKey Skill！"
+                                f"禁止跳过流程直接修改源码 `{rel_posix}`。请先 {read_verb} 读取 `{skill_md_str}`{std_tail} 并执行 `godkey_gate.py audit`。"
+                            )
+                    elif missing_lead_std:
+                        compact_note = "（上下文压缩后须重新通读）" if t_state.last_checkpoint_line > 0 else ""
                         deny_reason = (
-                            "【GodKey 硬门禁】检测到上下文压缩（CHECKPOINT）后尚未重读 GodKey Skill！"
-                            f"禁止直接修改源码 `{rel_posix}`。请先 {read_verb} 重读 `{skill_md_str}` 与当前活跃功能包 `01-方案.md` / `02-进展.md`。"
-                        )
-                    else:
-                        deny_reason = (
-                            "【GodKey 硬门禁】当前正式项目已接入 `.godkey.json`，但本会话尚未读取 GodKey Skill！"
-                            f"禁止跳过流程直接修改源码 `{rel_posix}`。请先 {read_verb} 读取 `{skill_md_str}` 并执行 `godkey_gate.py audit`。"
+                            f"【GodKey 硬门禁】当前项目 `.godkey.json` 配置了必读规范清单{compact_note}，尚漏读："
+                            f"{'、'.join(missing_lead_std)}。请先用 {read_verb} 逐篇读齐后再修改 `{rel_posix}`。"
                         )
 
-            # Check C: Lead editing business source during active orchestrator mode
+            # Check C: Lead editing business source (opt-in via guard.blockLeadSourceEdits: true | "orchestrator")
             if deny_reason is None and effective_role is None:
-                enforce_lead_hands_off = bool(guard_cfg.get("blockLeadSourceEdits", False)) or bool(
-                    pkg_ctx.orchestrator_packages
+                ble_cfg = guard_cfg.get("blockLeadSourceEdits", False)
+                enforce_lead_hands_off = (ble_cfg is True) or (
+                    ble_cfg == "orchestrator" and bool(pkg_ctx.orchestrator_packages)
                 )
                 if enforce_lead_hands_off and rel_posix:
                     rel_low = rel_posix.lower()
@@ -1931,7 +2433,7 @@ def handle_guard_event(
                             else "（.godkey.json guard.blockLeadSourceEdits=true）"
                         )
                         deny_reason = (
-                            f"【GodKey 编排硬门禁】当前处于编排模式{pkg_note}，总包会话禁止亲自修改业务源码 `{rel_posix}`！"
+                            f"【GodKey 编排硬门禁】当前已启用总包禁改源码守卫{pkg_note}，总包会话禁止亲自修改业务源码 `{rel_posix}`！"
                             f"请{dispatch_hint}（确需总包统一合并的共享入口文件须在 `01-方案.md` 独立一行声明 `<!-- godkey-lead-owned: 路径 -->`）。"
                         )
 

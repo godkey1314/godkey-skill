@@ -203,35 +203,40 @@ Prevents a single feature package from ballooning into an unreviewable mega-diff
 
 ### 4. Orchestration & Engine-Level Guard Configuration (`orchestration` & `guard`, Optional)
 
-Configures `auto` Orchestration Mode thresholds and `godkey_gate.py guard` lifecycle hook switches (all keys optional; sensible defaults apply automatically for 100% backward compatibility):
+Configures execution routing and `godkey_gate.py guard` lifecycle hook switches (all keys optional and existing configs stay valid; note: after this upgrade, `guard.blockLeadSourceEdits: false` no longer auto-locks Lead tweaks in orchestrated packages — set `"orchestrator"` explicitly to keep the legacy orchestrated-package Lead lock):
 
 ```json
 {
   "orchestration": {
-    "mode": "auto",
-    "autoTriggerFiles": 4,
-    "autoTriggerModules": 2,
+    "mode": "single",
+    "autoTriggerFiles": 12,
+    "autoTriggerModules": 3,
     "allowExplorerRecon": true
   },
   "guard": {
     "requireSkillRead": true,
     "injectSubagentProtocol": true,
     "enforceCompactionRecovery": true,
-    "blockLeadSourceEdits": false
+    "blockLeadSourceEdits": false,
+    "requiredStandards": {
+      "always": ["06-standards/coding-standards.md"],
+      "reviewer": ["06-standards/coding-standards.md"]
+    }
   }
 }
 ```
 
 | Key | Default | Description |
 |---|---|---|
-| `orchestration.mode` | `"auto"` | `auto` (single-session for small edits; Orchestration Mode when thresholds or complex refactor rules trigger) / `single` / `orchestrator` |
-| `orchestration.autoTriggerFiles` | `4` | Estimated business file threshold triggering Orchestration Mode under `auto` |
-| `orchestration.autoTriggerModules` | `2` | Estimated module count threshold triggering Orchestration Mode under `auto` |
+| `orchestration.mode` | `"single"` | `single` (default single-session flow + 1 blind review in Pass 4) / `auto` (enter Orchestration Mode at large parallel thresholds) / `orchestrator` |
+| `orchestration.autoTriggerFiles` | `12` | Estimated business file threshold triggering Orchestration Mode under `auto` |
+| `orchestration.autoTriggerModules` | `3` | Estimated module count threshold triggering Orchestration Mode under `auto` |
 | `orchestration.allowExplorerRecon` | `true` | Allow read-only `Explorer` for broad Pass 1 recon (Lead must still directly read direct-change files & core base contracts) |
-| `guard.requireSkillRead` | `true` | Block source edits before `SKILL.md` / project standards have been read in the current window (or post-compaction) |
-| `guard.injectSubagentProtocol` | `true` | Automatically inject standards paths & role invariants into subagents (isolates blind reviewers; keep `true` under Antigravity when Orchestration Mode or `blockLeadSourceEdits` is active so subagents retain their role badge) |
-| `guard.enforceCompactionRecovery` | `true` | Automatically re-inject GodKey recovery mandate + active package summary after `CHECKPOINT` / `compact` events |
-| `guard.blockLeadSourceEdits` | `false` | When `true`, unconditionally blocks Lead from directly editing business source; default `false` enforces Lead hands-off whenever an active package declares `<!-- godkey-execution-mode: orchestrator -->` (files listed in `<!-- godkey-lead-owned: path -->` excepted) |
+| `guard.requireSkillRead` | `true` | Block source edits before `SKILL.md` and role-required `requiredStandards` have been read in the current window (or post-compaction) |
+| `guard.injectSubagentProtocol` | `true` | Automatically inject role-specific required standards paths & invariants into subagents (isolates blind reviewers, deduplicates across multi-root workspaces; keep `true` under Antigravity when `blockLeadSourceEdits` is enabled) |
+| `guard.enforceCompactionRecovery` | `true` | Automatically re-inject GodKey recovery mandate + active package summary after `CHECKPOINT` / `compact` events (adds a fresh-session stop-loss reminder after >= 2 compactions) |
+| `guard.blockLeadSourceEdits` | `false` | `false` (default — allows minor Lead wrap-up polish) / `"orchestrator"` (locks Lead only while an active package declares `<!-- godkey-execution-mode: orchestrator -->`) / `true` (global Lead source lock; `<!-- godkey-lead-owned: path -->` excepted) |
+| `guard.requiredStandards` | `null` (legacy any-standard fallback) | Optional relative path array or role-keyed map (`always` / `lead` / `worker` / `reviewer` / `explorer`; resolved relative to `doc_root` first, then `project_root`, rejecting absolute paths and `..` traversal); `PreToolUse` requires every configured file for the active role to be read before edits and names missing files explicitly, while subagent hooks inject exact per-role paths automatically |
 
 ### 5. Auditable Static-Sync & Artifact Waivers (Docs Only — Never Valid for `qualityGates` / `scopeLimits`)
 If a change genuinely does not impact a static doc category (e.g., internal function rename or behavior-preserving performance tweak), add a concrete waiver on its own line in **the current package's `02-progress.md`** (minimum 12 chars with concrete technical/business rationale; vague excuses like "no doc update needed" are rejected, and non-package checks accept only waivers newly added in the current diff so historical waivers never become permanent poison pills):
