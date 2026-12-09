@@ -18,7 +18,13 @@ SKILL_ROOT = SCRIPT_DIR.parent
 GATE_SCRIPT = SCRIPT_DIR / "godkey_gate.py"
 
 
-def run_cli(*args: str, cwd: Path, stdin_data: Optional[str] = None, env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
+def run_cli(
+    *args: str,
+    cwd: Path,
+    stdin_data: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    timeout: Optional[float] = None,
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(GATE_SCRIPT), *args],
         cwd=str(cwd),
@@ -28,6 +34,7 @@ def run_cli(*args: str, cwd: Path, stdin_data: Optional[str] = None, env: Option
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=timeout,
         check=False,
     )
 
@@ -2788,6 +2795,80 @@ class TestGodKeyGuard(unittest.TestCase):
             self.assertEqual(p_clean.count("[GODKEY-SUBAGENT-ROLE: worker]"), 1)
             self.assertIn("clean_doc/06-开发规范", p_clean)
             self.assertNotIn("无关旧包", p_clean)
+
+    def test_multi_workspace_long_multiline_prompt_no_redos(self) -> None:
+        """多工作区串联注入长多行派单（含 LF/CRLF 与无 footer 失配场景）不得触发正则灾难性回溯。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ws_other = Path(tmp) / "framework_ws"
+            ws_target = Path(tmp) / "biz_project"
+            ws_other.mkdir()
+            ws_target.mkdir()
+            init_godkey_repo(ws_other, "full")
+            init_godkey_repo(ws_target, "full", doc_root="biz_doc")
+
+            for sep in ("\n", "\r\n"):
+                lines = ["角色：独立施工者（Worker - biz_project）", f"目标目录：{ws_target}/src/service.py"]
+                lines.extend(f"- 检查项 {i:03d}: 核对第 {i} 条业务边界与单测断言" for i in range(1, 121))
+                long_prompt = sep.join(lines)
+
+                res_first = run_cli(
+                    "guard", "--doc-root", "doc", "--harness", "antigravity", "--event", "pre-tool",
+                    cwd=ws_other,
+                    stdin_data=json.dumps({
+                        "cwd": str(ws_other),
+                        "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Backend Worker", "Prompt": long_prompt}},
+                    }),
+                    timeout=10,
+                )
+                self.assertEqual(res_first.returncode, 0, res_first.stderr)
+                injected_first = json.loads(res_first.stdout)["overwrite"]["Prompt"]
+                prompt_for_second = (
+                    injected_first.replace("\r\n", "\n").replace("\n", "\r\n") if sep == "\r\n" else injected_first
+                )
+
+                res_second = run_cli(
+                    "guard", "--doc-root", "biz_doc", "--harness", "antigravity", "--event", "pre-tool",
+                    cwd=ws_target,
+                    stdin_data=json.dumps({
+                        "cwd": str(ws_target),
+                        "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Backend Worker", "Prompt": prompt_for_second}},
+                    }),
+                    timeout=10,
+                )
+                self.assertEqual(res_second.returncode, 0, res_second.stderr)
+                out_second = json.loads(res_second.stdout)
+                self.assertIn("overwrite", out_second)
+                replaced = out_second["overwrite"]["Prompt"]
+                self.assertEqual(replaced.count("[GODKEY-SUBAGENT-ROLE: worker]"), 1)
+                self.assertEqual(replaced.count("--- 以下为本次派单具体内容 ---"), 1)
+                self.assertIn("biz_doc/06-开发规范", replaced)
+                self.assertIn("检查项 001:", replaced)
+                self.assertIn("检查项 120:", replaced)
+
+                # 最坏失配场景：带合法前两行但缺失 footer 且含 120 行正文（分别覆盖 LF 与 CRLF），必须在线性时间内失败并重新注入权威头
+                truncated_header_prompt = sep.join(
+                    [
+                        "[GODKEY-SUBAGENT-ROLE: worker]",
+                        "【GodKey 施工子 Agent 硬协议（由引擎 Hook 自动注入，不可忽略）】",
+                        *(f"line-{i:03d}: normal content without footer marker" for i in range(1, 121)),
+                    ]
+                )
+                res_worst = run_cli(
+                    "guard", "--doc-root", "biz_doc", "--harness", "antigravity", "--event", "pre-tool",
+                    cwd=ws_target,
+                    stdin_data=json.dumps({
+                        "cwd": str(ws_target),
+                        "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Backend Worker", "Prompt": truncated_header_prompt}},
+                    }),
+                    timeout=10,
+                )
+                self.assertEqual(res_worst.returncode, 0, res_worst.stderr)
+                out_worst = json.loads(res_worst.stdout)
+                self.assertIn("overwrite", out_worst)
+                worst_prompt = out_worst["overwrite"]["Prompt"]
+                self.assertEqual(worst_prompt.count("[GODKEY-SUBAGENT-ROLE: worker]"), 1)
+                self.assertIn("biz_doc/06-开发规范", worst_prompt)
+                self.assertIn("line-120:", worst_prompt)
 
 
 if __name__ == "__main__":

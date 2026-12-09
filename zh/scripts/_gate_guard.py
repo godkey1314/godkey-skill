@@ -1548,8 +1548,8 @@ def _find_single_active_plan(pkg_ctx: ActivePackageContext) -> Optional[Path]:
 
 _AUTHENTIC_INJECTED_BLOCK_RE = re.compile(
     r"^(?P<header>\[GODKEY-SUBAGENT-ROLE:\s*(?P<role>worker|reviewer|explorer)\s*\]\r?\n"
-    r"(?P<title>【GodKey [^\n]*硬协议（由引擎 Hook 自动注入，不可忽略）】|\[GodKey [^\n]*Protocol — Injected by Engine Hook\])\r?\n"
-    r"(?P<body_lines>(?:.*\r?\n)+?)"
+    r"(?P<title>【GodKey [^\r\n]*硬协议（由引擎 Hook 自动注入，不可忽略）】|\[GodKey [^\r\n]*Protocol — Injected by Engine Hook\])\r?\n"
+    r"(?P<body_lines>(?:[^\r\n]*\r?\n)+?)"
     r"(?P<footer>--- 以下为本次(?:派单具体内容|任务具体输入) ---|--- (?:Dispatch Brief|Task Input) Below ---))"
     r"(?:\r?\n)*(?P<rest>.*)$",
     re.DOTALL | re.IGNORECASE,
