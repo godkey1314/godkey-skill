@@ -10,7 +10,7 @@ Applies to: large tasks with genuinely independent modules worth parallelizing, 
 
 | Role | Standing | Hard Red Line |
 |---|---|---|
-| **User** | Final decision-maker / owner | Never compress internal engineering trade-offs into bare black-box A/B buttons |
+| **User** | Final decision-maker / owner | Explicit user role boundaries override skill defaults; never compress internal engineering trade-offs into bare black-box A/B buttons or push unsolicited next steps when not blocked |
 | **Lead** | Design gatekeeper, slicer & gate owner | Delegate major parallel slices to Workers, while directly handling minor integration/review polish (unless `guard.blockLeadSourceEdits` is explicitly enabled); verify real `git diff`, never verbal claims |
 | **Explorer** | Optional read-only broad recon | Physically read-only; never finalize architecture; cite exact `file:line` |
 | **Worker** | Module-sliced isolated implementer | Must read `SKILL.md` and ALL required project standards first; never run `new`/`move`/`archive`; **MUST stop and push back if the plan itself violates explicit standards**; reuse warm context for rework |

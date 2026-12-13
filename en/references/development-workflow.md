@@ -11,7 +11,7 @@ Applies to: new features, bug fixes, refactors, module additions, and architectu
 > **Execution Mode Rule (see [Orchestration Mode](orchestration-mode.md))**:
 > - **Single-session first (`orchestration.mode = "single"` by default)**: Routine features run directly through Pass 0–3 in one execution flow, followed by **one** independent read-only blind review in Pass 4 — never shatter normal cross-file edits into cold-start Workers;
 > - **Opt-in orchestration**: Enter Orchestration Mode only when the user opts in or genuinely independent large modules benefit from parallelism (`auto` default threshold: `>= 12` business files and `>= 3` modules). Major slices go to Workers (who must read `SKILL.md` + all required standards first, push back if the plan violates explicit standards, and be reused via warm context for rework); Lead may polish minor wrap-up fixes directly;
-> - **Compaction stop-loss & decision communication**: Own internal engineering defaults; explain why + consequences + default recommendation whenever user sign-off is truly needed (never toss black-box A/B buttons); advise starting a fresh session after finishing a package or repeated compactions.
+> - **Compaction stop-loss & decision communication**: Ask for user sign-off only when genuinely blocked (explain why + consequences + suggestion; never toss black-box A/B buttons and never push unsolicited next steps when not blocked); strictly obey explicit user role assignments or external review ownership; advise starting a fresh session after finishing a package or repeated compactions.
 
 ---
 

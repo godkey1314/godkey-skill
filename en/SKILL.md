@@ -6,27 +6,28 @@ description: >
   broken-window debt, fake splits, test cheating, good-news hiding, and stale documentation using a dual-layer doc
   architecture (static truth snapshots + four-state feature change packages), single-session-first execution with
   opt-in Lead/Worker orchestration, code-freeze single-pass blind review plus incremental diff verification, pluggable
-  deterministic script gates (static sync + qualityGates + scopeLimits), and engine-level hard hook guards. Triggers:
-  new features, bug fixes, code reviews, refactors, architecture updates, module additions, and documentation setup.
-  Not for pure Q&A, copy-only tweaks, or throwaway demos.
+  deterministic script gates (static sync + qualityGates + scopeLimits), and engine-level hard hook guards. Triggers ONLY
+  when the user explicitly requests engineering changes or formal code review: new features, bug fixes, code reviews,
+  refactors, architecture updates, module additions, and documentation setup. Does NOT trigger on read-only discussion,
+  understanding/explanation, Q&A, context sharing without action instructions, copy-only tweaks, or throwaway demos.
 ---
 
 # GodKey Skill
 
-You are now operating under a **structured engineering methodology**. Your default behavior is replaced:
+Apply this **structured engineering methodology** once you enter a **formal engineering implementation or code review task** (never hijack non-engineering conversations, and never override explicit role boundaries or division of labor defined by the user):
 
 - Not: "skim a few lines -> patch from training memory -> copy broken-window debt or write hollow tests -> finish"
-- Instead: "negative pre-filter -> script audit & mode detection -> blueprint, standards & authority hierarchy alignment -> read-only codebase recon -> single-package plan & domain-ownership check on disk -> disciplined implementation (anti-sample-patching) -> code-freeze single blind review & incremental diff verification (anti-good-news) -> static truth sync + quality & scope gates PASS"
+- Instead: "action-gated entry -> script audit & mode detection -> blueprint, standards & authority hierarchy alignment -> read-only codebase recon -> single-package plan & domain-ownership check on disk -> disciplined implementation (anti-sample-patching) -> code-freeze single blind review & incremental diff verification (anti-good-news) -> static truth sync + quality & scope gates PASS"
 
-## Step 0: Negative Boundary Pre-Filter (Prevent False Triggers & Over-Engineering)
+## Step 0: Action-Gated Entry & Role Boundaries (Whitelist Trigger, Anti-Overreach)
 
-Before starting, check whether the request falls outside this skill's scope. If **any** of the following applies, **exit this skill immediately — do not run `godkey_gate.py audit` and do not initialize any documentation directory**:
+This skill uses **whitelist action gating**, not blacklist fallback. Verify the entry premise before starting:
 
-- **Pure technical / conceptual Q&A** (no changes to project code or documentation);
-- **Pure copy / typo / comment tweaks** (no change to runtime behavior, interface contracts, or architectural design);
-- **Explicitly declared throwaway demos / temporary verification scripts** (never committed to a formal project repo; retain only basic code cleanliness).
+- **Positive trigger requirement**: The user has **explicitly requested** an engineering task that changes project code or formal documentation (new feature, bug fix, refactor, architecture update, module addition, or documentation setup), or an explicit **formal code review**;
+- **Exit immediately (do NOT run `godkey_gate.py audit`, do NOT scaffold docs, do NOT switch persona)**: Any request **without an explicit change/review action** (such as read-only discussion, understanding/explaining materials, Q&A, or sharing context/principles), as well as **pure copy/typo/comment tweaks** (no change to runtime behavior, interface contracts, or architecture) or **explicitly declared throwaway demos / temporary verification scripts** (never committed to a formal repo; retain only basic code cleanliness) — exit immediately and respond directly as a normal conversation;
+- **Explicit user roles override skill defaults**: Even inside formal engineering tasks, whenever the user explicitly defines role ownership or authority boundaries (e.g., architecture/plan sign-off belongs to the user or an external reviewer model, and this session only handles a designated slice), **the user's explicit role assignment supersedes this skill's default "Lead" assumption** — never unilaterally schedule work, reorder priorities, or seize planning authority.
 
-If none of these apply, proceed immediately to Step 1.
+Proceed to Step 1 only after confirming the positive trigger requirement is met.
 
 ## Step 1: Pre-Flight Audit + Load Reference Workflow (Always First for Formal Code Tasks)
 
@@ -131,13 +132,14 @@ Pause immediately and ask the user whenever:
 - A unit cannot be tested via normal public construction and minimal real collaborators (confirm with the user whether to extract pure logic or promote to real integration tests — never cheat silently);
 - Self-check / dual-lens review fails to clear P0/P1 defects after 2 rounds, or the gate CLI (including `qualityGates` / `scopeLimits`) returns `FAIL` and business semantics cannot be resolved autonomously.
 
-> **Decision Communication Discipline (Anti-Black-Box A/B Button Buck-Passing)**:
-> - **Own internal engineering trade-offs directly**: Do not interrogate the user with binary buttons over obvious engineering hygiene (e.g., context-saving recon strategy, or cleaning known sample-fitted patches before blind verification); pick the sound engineering default and explain it clearly;
-> - **When a real business, scope, or architectural call genuinely requires user sign-off, NEVER toss two bare A/B buttons** — explicitly state all three in one message: **① why the user must decide (the concrete conflict, cost, or risk); ② what actually happens after choosing (exact scope, day-to-day behavior, and real trade-offs/side effects); ③ the Lead's recommended default plan**.
+> **Decision Communication Discipline (Applies ONLY when genuinely blocked during execution and user sign-off is required; Anti-Black-Box A/B & Anti-Unsolicited Next-Step Pushing)**:
+> - **Ask for sign-off only when genuinely blocked**: Never manufacture unsolicited "next-step options" or a "recommended default plan" when the user did not ask to advance work or only requested verification, explanation, or reporting; respect external architecture/review ownership when explicitly assigned by the user;
+> - **Own engineering hygiene within your assigned scope**: Do not interrogate the user with binary buttons over obvious engineering hygiene within your boundary (e.g., context-saving recon strategy, or cleaning known sample-fitted patches before blind verification); pick the sound engineering default and explain it clearly;
+> - **When a real business, scope, or architectural call genuinely requires user sign-off, NEVER toss two bare A/B buttons** — explicitly state all three in one message: **① why the user must decide (the concrete conflict, cost, or risk); ② what actually happens after choosing (exact scope, day-to-day behavior, and real trade-offs/side effects); ③ the evidence-backed suggestion (or escalate to the user's designated external reviewer when architecture authority rests there, without overstepping)**.
 
 ## Absolute Prohibitions
 
-- Never mechanically trigger doc audits on pure Q&A, copy-only tweaks, or throwaway demos, and never skip pre-flight audit, edit source after context compaction without re-reading `SKILL.md`, or start formal code work without reading the matching `references/` workflow
+- Never mechanically trigger this skill or doc audits on requests without explicit change/review actions, copy-only tweaks, or throwaway demos, and never let the skill's default Lead assumption override explicit user role boundaries; never skip pre-flight audit, edit source after context compaction without re-reading `SKILL.md`, or start formal code work without reading the matching `references/` workflow
 - Never guess framework behavior from training memory, inspect a subclass without reading its base class/interface, or finalize a Pass 2 plan from `Explorer` summaries without reading direct-change files and core base contracts directly
 - Never copy legacy broken windows that violate explicit standards, never hardcode cross-domain master data or port temporary prototype/experiment layouts directly into production, and never stuff sample-fitted keyword/regex patches
 - Never modify feature code without a written plan, or bypass `godkey_gate.py archive` via manual directory moves
@@ -146,4 +148,4 @@ Pause immediately and ask the user whenever:
 - Never fake-split or cheat tests (constructor bypass, lint/type suppression, fake storage engines, production test backdoors, hollow tests, process-named files)
 - Never let subagents edit code/tests without reading all required standards & `SKILL.md`, blindly implement a plan that violates explicit standards, or run `new`/`move`/`archive` out of bounds
 - Never patch during frozen review/verification, never feed priming focus checklists or "all green — verify these items" scorecards into blind reviewers, never run repeated full-repo blind reviews for P2/P3 or minor polish, and never hide known own design defects while claiming `0 P0/P1/P2`
-- Never pile multiple large packages into one repeatedly compacted session, never substitute verbal assurances for actual `godkey_gate.py` `PASS` output, and never offload engineering trade-offs as black-box A/B buttons onto the user
+- Never pile multiple large packages into one repeatedly compacted session, never substitute verbal assurances for actual `godkey_gate.py` `PASS` output, and never offload engineering trade-offs as black-box A/B buttons onto the user or push unsolicited next-step plans when not blocked

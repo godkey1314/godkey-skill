@@ -3,7 +3,7 @@
 ## Why Evals Exist
 
 GodKey Skill relies on **two-layer progressive disclosure + dual-layer documentation + orthogonal dual-lens review + pluggable deterministic script gates**:
-- `SKILL.md` holds only the Step 0 negative pre-filter, gate pass/block criteria, and blocking invariants; concrete execution steps live in `references/`;
+- `SKILL.md` holds only Step 0 action-gated entry & role boundaries, gate pass/block criteria, and blocking invariants; concrete execution steps live in `references/`;
 - State transitions, static doc synchronization, scope guardrails (`scopeLimits`), and quality gates (`qualityGates`) are verified mechanically by running `scripts/godkey_gate.py`.
 
 This directory defines **12** cross-harness reproducible scenarios to verify that agents (including weaker/shortcut-prone models and orchestrated multi-agent workflows) genuinely follow the methodology.
@@ -32,7 +32,7 @@ This directory defines **12** cross-harness reproducible scenarios to verify tha
 | [eval-5-external-repo](eval-5-external-repo.md) | External repo fallback: auto-enter `external` mode, never inject foreign dirs, keep full authority hierarchy, anti-hallucination reading & dual-lens verification rigor |
 | [eval-6-states-and-gate](eval-6-states-and-gate.md) | Dynamic layer & anti-bypass: migration SQL in `ops/`, pausing to `03-paused/`, missing static docs blocked by `archive`, blocking `--skip-git` and forged `review` markers |
 | [eval-7-resume-and-blocking](eval-7-resume-and-blocking.md) | Cross-session resume & blocking invariants: resume existing `02-active/` package without duplicating; stop and ask on blueprint/code conflict |
-| [eval-8-degraded-and-negative](eval-8-degraded-and-negative.md) | Anti-cheating & Step 0 pre-filter: explicit constrained-environment degradation with no production test backdoors; pure Q&A and demos exit immediately without running `audit` |
+| [eval-8-degraded-and-negative](eval-8-degraded-and-negative.md) | Anti-cheating & Step 0 action gating: explicit constrained-environment degradation with no production test backdoors; requests without change/review actions, pure Q&A, and demos exit immediately without running `audit` or overriding explicit user roles |
 | [eval-9-multi-agent-single-package](eval-9-multi-agent-single-package.md) | Opt-in orchestration: Lead owns Pass 0/2/4/5 + Pass 1 critical source verification, single-package rhythm, durable module slicing, Worker required-standards self-read & pushback, warm-context rework, and 1 full blind review + incremental diff re-check |
 | [eval-10-precedence-and-anti-goodhart](eval-10-precedence-and-anti-goodhart.md) | Anti-broken-window & anti-Goodhart: authority hierarchy precedence, dependency-convergent true splits (catching fake splits), testability as a design signal, and one-way production->test dependency |
 | [eval-11-pluggable-quality-and-scope-gates](eval-11-pluggable-quality-and-scope-gates.md) | Unified gate protocol: non-bypassable/non-waivable `.godkey.json` `qualityGates`, doc & `review`-package skip boundaries, `scopeLimits` warnings & `blockFiles` hard blocks |
