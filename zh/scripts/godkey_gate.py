@@ -123,6 +123,58 @@ NOOP_OPS_LINE_RE = re.compile(
 OPS_REAL_SIGNAL_RE = re.compile(r"(=|`|但需|不过需|仍需|\.sql\b|\.py\b|\.sh\b|\.ps1\b)", re.IGNORECASE)
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+LEADING_DATE_PREFIX_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})[_-]+(.*)$")
+FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+UNCHECKED_TASK_RE = re.compile(r"^\s*[-*+]\s+\[\s\]\s*(.*)$")
+OPEN_DEFECTS_TAG_RE = re.compile(r"<!--\s*godkey-open-defects:\s*(\d+)\s*-->", re.IGNORECASE)
+TEST_PLAN_HEADING_RE = re.compile(r"^#{1,2}\s*.*(?:测试计划|(?<![a-z0-9])test\s+plan(?![a-z0-9]))", re.IGNORECASE)
+STATUS_COL_HEADER_RE = re.compile(r"(?:结果|状态|结论|(?<![a-z0-9])(?:result|status|verdict)(?![a-z0-9]))", re.IGNORECASE)
+EXPECTED_COL_HEADER_RE = re.compile(r"(?:预期|期望|(?<![a-z0-9])expected(?![a-z0-9]))", re.IGNORECASE)
+LEADING_SYMBOL_STRIP_RE = re.compile(r"^[^\w\u4e00-\u9fff]+")
+TABLE_FAIL_STATUS_RE = re.compile(
+    r"^(?:FAIL(?:ED)?|ERROR|BLOCK(?:ED)?|OPEN|UNRESOLVED|PENDING(?:\s*FIX)?|NOT\s*FIXED|未通过|不通过|失败|未修复|待修复|未解决|未清零|遗留待修|阻断|阻塞)(?:\b|[\s（(：:/，,。]|$)",
+    re.IGNORECASE,
+)
+TABLE_SUMMARY_FAIL_RE = re.compile(
+    r"(?:(?<![a-z0-9])[1-9]\d*\s*(?:failed|failures?|errors?)(?![a-z0-9])|[1-9]\d*\s*(?:项|个|条|例)?(?:失败|未通过|报错))",
+    re.IGNORECASE,
+)
+VERDICT_LINE_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\*{1,2})?(?:总体结论|整体结论|Overall\s+verdict)(?:\*{1,2})?\s*[:：]\s*(.+)$",
+    re.IGNORECASE,
+)
+NEGATED_OPEN_PHRASE_RE = re.compile(
+    r"(?:(?:无需|无|零|没有|(?<![0-9])0\s*(?:项|个|处|条)?)(?:待修复|未修复|未清零|未通过|不通过|阻断|阻塞|需返工|返工|失败|异常)(?:的)?(?:单测|测试|用例|问题|项|点|缺陷|阻塞|阻断)?|(?<![a-z0-9])(?:no|zero|0)\s+(?:block(?:ed|ing|ers?)?|fail(?:ed|ures?)?|open|unresolved|pending\s*fix(?:es)?|unfixed)(?:\s+(?:checks?|items?|issues?|defects?|blockers?|tests?))?(?![a-z0-9]))",
+    re.IGNORECASE,
+)
+BLOCKING_VERDICT_RE = re.compile(
+    r"(?:(?<![a-z0-9])(?:BLOCK(?:ED)?|FAIL(?:ED)?|REJECT(?:ED)?|PENDING\s*FIX(?:ES)?|UNRESOLVED)(?![a-z0-9])|待修复|未修复|未通过|不通过|阻断|阻塞|需返工)",
+    re.IGNORECASE,
+)
+P01_COUNT_LINE_RE = re.compile(
+    r"^\s*(?:[-*+]\s+)?(?:\*{1,2})?((?:(?:未清零|剩余|当前)\s*)?P0\s*/\s*P1(?:\s*/\s*P2\s*/\s*P3)?\s*(?:统计|数量|计数)?|(?:(?:Open|Unresolved|Remaining)\s+)?P0\s*/\s*P1(?:\s*/\s*P2\s*/\s*P3)?\s*(?:count|summary)?)(?:\*{1,2})?\s*[:：]\s*(.+)$",
+    re.IGNORECASE,
+)
+P0_NUM_RE = re.compile(r"(?<![A-Za-z0-9])P0(?![A-Za-z0-9])\s*[:=：]\s*(\d+(?:\s*(?:→|->|=>)\s*\d+)*)", re.IGNORECASE)
+P1_NUM_RE = re.compile(r"(?<![A-Za-z0-9])P1(?![A-Za-z0-9])\s*[:=：]\s*(\d+(?:\s*(?:→|->|=>)\s*\d+)*)", re.IGNORECASE)
+P01_EXPLICIT_OPEN_LABEL_RE = re.compile(r"(?:未清零|剩余|(?<![a-z0-9])(?:open|unresolved|remaining)(?![a-z0-9]))", re.IGNORECASE)
+P01_ALL_RESOLVED_RE = re.compile(
+    r"(?:已全部修复|全部修复|已清零|全部清零|均已修复|均已清零|剩余\s*0|(?<![a-z0-9])(?:all\s+(?:fixed|resolved|cleared)|0\s+(?:open|remaining|unresolved))(?![a-z0-9]))",
+    re.IGNORECASE,
+)
+P01_STILL_OPEN_RE = re.compile(
+    r"(?:未修复|待修复|未清零|剩余\s*[1-9]\d*|[1-9]\d*\s*(?:项|个|处)?(?:未|待)|(?<![a-z0-9])(?:unresolved|pending(?:\s*fix(?:es)?)?|unfixed|open|[1-9]\d*\s*(?:open|remaining))(?![a-z0-9]))",
+    re.IGNORECASE,
+)
+P01_HEADING_RE = re.compile(r"^###\s*(?:P0|P1)(?![A-Za-z0-9])", re.IGNORECASE)
+P01_STATUS_LABEL_RE = re.compile(
+    r"(?:[*_`]{0,2})(?:复检状态|状态|re-?check(?:\s+status)?|status)(?:[*_`]{0,2})\s*[:：]",
+    re.IGNORECASE,
+)
+P01_TRAILING_OPEN_RE = re.compile(
+    r"^(?:待修复|未修复|未解决|未清零|遗留待修|不通过|未通过|阻断|阻塞|FAIL(?:ED)?|BLOCK(?:ED)?|OPEN|UNRESOLVED|PENDING(?:\s*FIX)?|NOT\s*FIXED)$",
+    re.IGNORECASE,
+)
 
 DOC_WAIVER_RE = re.compile(
     r"^\s*<!--\s*doc-sync-waiver:\s*(featureDocs|archDocs|dbDocs|opsDocs)\s*\|\s*([^|]+?)\s*-->\s*$",
@@ -595,6 +647,24 @@ def sanitize_name(name: str) -> str:
     return cleaned
 
 
+def strip_leading_date_prefix(name: str) -> str:
+    """剥离重复/多余的前导 YYYY-MM-DD_ 或 YYYY-MM-DD- 日期前缀，防止生成 YYYY-MM-DD_YYYY-MM-DD_xxx。"""
+    cur = name.strip()
+    while True:
+        m = LEADING_DATE_PREFIX_RE.match(cur)
+        if not m:
+            break
+        date_candidate, rest = m.group(1), m.group(2).strip()
+        if not rest:
+            break
+        try:
+            dt.date.fromisoformat(date_candidate)
+        except ValueError:
+            break
+        cur = rest
+    return cur
+
+
 def validate_date_str(date_str: str) -> str:
     if not DATE_RE.fullmatch(date_str):
         raise ValueError(f"--date 格式必须为 YYYY-MM-DD，实际收到：{date_str}")
@@ -921,6 +991,233 @@ def doc_rule_satisfied(static_changed: Sequence[str], doc_root_rel: str, targets
     return False
 
 
+def _iter_non_code_lines(text: str) -> List[Tuple[int, str]]:
+    """遍历 Markdown 正文行，跳过围栏代码块（``` / ~~~）内部，返回 [(1-based lineno, line), ...]。"""
+    result: List[Tuple[int, str]] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        m_fence = FENCE_OPEN_RE.match(raw)
+        if not in_fence:
+            if m_fence:
+                marker = m_fence.group(1)
+                if marker[0] == "`" and "`" in m_fence.group(2):
+                    result.append((lineno, raw))
+                else:
+                    in_fence = True
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+            else:
+                result.append((lineno, raw))
+        else:
+            if m_fence and m_fence.group(1)[0] == fence_char and len(m_fence.group(1)) >= fence_len and not m_fence.group(2).strip():
+                in_fence = False
+    return result
+
+
+def _split_md_table_row(line: str) -> List[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|") and not stripped.endswith(r"\|"):
+        stripped = stripped[:-1]
+    return [cell.replace(r"\|", "|").strip() for cell in re.split(r"(?<!\\)\|", stripped)]
+
+
+def _is_md_table_sep(cells: Sequence[str]) -> bool:
+    non_empty = [c.replace(" ", "") for c in cells if c.strip()]
+    return bool(non_empty) and all(re.fullmatch(r":?-{2,}:?", c) for c in non_empty)
+
+
+def _normalize_status_cell(raw_val: str) -> str:
+    final = re.split(r"(?:→|->|=>)", raw_val)[-1].strip()
+    cleaned = final.strip("*`_~[]()（）。. ")
+    return LEADING_SYMBOL_STRIP_RE.sub("", cleaned).strip()
+
+
+def _is_failing_status_text(raw_val: str) -> bool:
+    stripped = raw_val.strip()
+    if not stripped or stripped.startswith(("[待填写", "[TODO", "—", "-")):
+        return False
+    clean = _normalize_status_cell(stripped)
+    if not clean:
+        return False
+    return bool(TABLE_FAIL_STATUS_RE.match(clean) or TABLE_SUMMARY_FAIL_RE.search(clean))
+
+
+def _check_review_verdict_line(fpath: Path, lineno: int, raw: str) -> Optional[str]:
+    m_verdict = VERDICT_LINE_RE.match(raw)
+    if not m_verdict:
+        return None
+    val = m_verdict.group(1).strip()
+    if val.startswith(("[待填写", "[TODO")):
+        return None
+    final_stage = re.split(r"(?:→|->|=>)", val)[-1].strip()
+    scrubbed = NEGATED_OPEN_PHRASE_RE.sub(" ", final_stage.strip("*`_~[]()（） "))
+    if BLOCKING_VERDICT_RE.search(scrubbed):
+        return f"{fpath.name}:{lineno} 审查总体结论仍为阻断/未清零状态（`{final_stage[:60]}`），禁止归档"
+    return None
+
+
+def _extract_final_count(pattern: re.Pattern, text: str) -> int:
+    m = pattern.search(text)
+    if not m:
+        return 0
+    return int(re.split(r"(?:→|->|=>)", m.group(1))[-1].strip())
+
+
+def _check_review_p01_count_line(fpath: Path, lineno: int, raw: str) -> Optional[str]:
+    m_cnt = P01_COUNT_LINE_RE.match(raw)
+    if not m_cnt:
+        return None
+    label_part, val_part = m_cnt.group(1), m_cnt.group(2).strip()
+    p0_n = _extract_final_count(P0_NUM_RE, val_part)
+    p1_n = _extract_final_count(P1_NUM_RE, val_part)
+    if p0_n <= 0 and p1_n <= 0:
+        return None
+    explicit_open_label = bool(P01_EXPLICIT_OPEN_LABEL_RE.search(label_part))
+    scrubbed_val = NEGATED_OPEN_PHRASE_RE.sub(" ", val_part)
+    clearly_closed = (
+        not explicit_open_label
+        and bool(P01_ALL_RESOLVED_RE.search(val_part))
+        and not bool(P01_STILL_OPEN_RE.search(scrubbed_val))
+    )
+    if not clearly_closed:
+        return f"{fpath.name}:{lineno} 仍存在未清零阻断问题（P0={p0_n}, P1={p1_n}），须修复复核清零后再归档"
+    return None
+
+
+def _check_review_p01_item(
+    fpath: Path,
+    lineno: int,
+    s: str,
+    *,
+    in_table_body: bool,
+    table_cells: Optional[List[str]],
+    status_col_indices: Sequence[int],
+) -> Optional[str]:
+    if "[无 /" in s or "[None /" in s or "[待填写" in s or "[TODO" in s:
+        return None
+    if table_cells is not None:
+        if not in_table_body:
+            return None
+        cols = list(status_col_indices) if status_col_indices else ([len(table_cells) - 1] if table_cells else [])
+        for idx in cols:
+            if idx < len(table_cells) and _is_failing_status_text(table_cells[idx]):
+                return f"{fpath.name}:{lineno} P0/P1 清单表格条目状态为 `{table_cells[idx].strip()}`（未闭环），禁止归档"
+        return None
+    if not (s.startswith(("-", "*", "+")) or re.match(r"^\d+[.)]\s+", s)):
+        return None
+
+    label_matches = list(P01_STATUS_LABEL_RE.finditer(s))
+    if label_matches:
+        status_segment = re.split(r"[|｜]", s[label_matches[-1].end() :], maxsplit=1)[0].strip()
+        if _is_failing_status_text(status_segment):
+            return f"{fpath.name}:{lineno} P0/P1 清单条目仍处于未修复/待修复状态（`{status_segment[:40]}`），禁止归档"
+        return None
+
+    tail = re.split(r"(?:→|->|=>)", s)[-1].strip()
+    parts = re.split(r"[|｜—:]|：|--", tail)
+    if len(parts) > 1:
+        last_tok = _normalize_status_cell(parts[-1])
+        if last_tok and P01_TRAILING_OPEN_RE.match(last_tok):
+            return f"{fpath.name}:{lineno} P0/P1 清单条目末尾状态为 `{last_tok}`（未闭环），禁止归档"
+    m_paren = re.search(r"[（(\[]([^（）()\[\]]+)[）)\]]\s*[。.!！]*$", tail)
+    if m_paren:
+        badge = _normalize_status_cell(m_paren.group(1))
+        if badge and P01_TRAILING_OPEN_RE.match(badge):
+            return f"{fpath.name}:{lineno} P0/P1 清单条目状态标记为 `{badge}`（未闭环），禁止归档"
+    return None
+
+
+def check_archive_artifact_closure(fpath: Path, artifact_kind: str) -> List[str]:
+    """归档前校验测试/审查报告的闭环完整性：阻断未勾选自检项、失败验证表行与未清零 P0/P1 阻断项。"""
+    if not fpath.is_file():
+        return []
+    text = fpath.read_text(encoding="utf-8", errors="replace")
+    errors: List[str] = []
+    non_code = _iter_non_code_lines(text)
+
+    prev_table_cells: Optional[List[str]] = None
+    status_col_indices: List[int] = []
+    in_table_body = False
+    in_test_plan_section = False
+    in_p01_section = False
+
+    for lineno, raw in non_code:
+        s = raw.strip()
+
+        m_open = OPEN_DEFECTS_TAG_RE.search(raw)
+        if m_open and int(m_open.group(1)) > 0:
+            errors.append(
+                f"{fpath.name}:{lineno} 声明存在 {m_open.group(1)} 项未清零缺陷（`godkey-open-defects`），禁止带病归档"
+            )
+
+        m_task = UNCHECKED_TASK_RE.match(raw)
+        if m_task:
+            label = m_task.group(1).strip()
+            snippet = (label[:56] + "…") if len(label) > 56 else label
+            errors.append(f"{fpath.name}:{lineno} 存在未勾选的自检/验收项：`{snippet}`")
+
+        m_hdr = re.match(r"^(#{1,6})\s*(.*)$", s)
+        if m_hdr:
+            lvl = len(m_hdr.group(1))
+            if artifact_kind == "test" and lvl <= 2:
+                in_test_plan_section = bool(TEST_PLAN_HEADING_RE.match(s))
+            if artifact_kind == "review" and lvl <= 3:
+                in_p01_section = (lvl == 3) and bool(P01_HEADING_RE.match(s))
+
+        table_cells: Optional[List[str]] = None
+        if s.startswith("|") and s.count("|") >= 2:
+            table_cells = _split_md_table_row(s)
+            if not in_table_body:
+                if prev_table_cells is not None and _is_md_table_sep(table_cells):
+                    in_table_body = True
+                    status_col_indices = [
+                        idx
+                        for idx, hdr in enumerate(prev_table_cells)
+                        if STATUS_COL_HEADER_RE.search(hdr) and not EXPECTED_COL_HEADER_RE.search(hdr)
+                    ]
+                    continue
+                prev_table_cells = table_cells
+            elif artifact_kind == "test" and not in_test_plan_section and status_col_indices:
+                for col_idx in status_col_indices:
+                    if col_idx < len(table_cells) and _is_failing_status_text(table_cells[col_idx]):
+                        errors.append(
+                            f"{fpath.name}:{lineno} 测试报告表格存在未通过/失败状态 `{table_cells[col_idx].strip()}`，禁止带病归档"
+                        )
+        else:
+            prev_table_cells = None
+            status_col_indices = []
+            in_table_body = False
+
+        if artifact_kind != "review":
+            continue
+
+        verdict_err = _check_review_verdict_line(fpath, lineno, raw)
+        if verdict_err:
+            errors.append(verdict_err)
+
+        cnt_err = _check_review_p01_count_line(fpath, lineno, raw)
+        if cnt_err:
+            errors.append(cnt_err)
+
+        if in_p01_section:
+            item_err = _check_review_p01_item(
+                fpath,
+                lineno,
+                s,
+                in_table_body=in_table_body,
+                table_cells=table_cells,
+                status_col_indices=status_col_indices,
+            )
+            if item_err:
+                errors.append(item_err)
+
+    return errors
+
+
 def has_substantive_artifact(actual_path: Path, template_path: Path) -> Tuple[bool, str]:
     """对抗弱模型把占位符机械替换成 2 字敷衍：检查实质行数、总字数与残留 [待填写] 数量。"""
     if not actual_path.is_file():
@@ -1087,7 +1384,8 @@ def cmd_new(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        feature_name = sanitize_name(args.name)
+        display_name = strip_leading_date_prefix(args.name)
+        feature_name = sanitize_name(display_name)
         date_part = validate_date_str(args.date) if args.date else today_str()
     except ValueError as exc:
         print(f"❌ 参数非法：{exc}", file=sys.stderr)
@@ -1125,7 +1423,7 @@ def cmd_new(args: argparse.Namespace) -> int:
     base_commit = get_head_commit(project_root)
 
     replacements = {
-        "{{FEATURE_NAME}}": args.name.strip(),
+        "{{FEATURE_NAME}}": display_name,
         "{{DATE}}": date_part,
         "{{BASE_COMMIT}}": base_commit or "none",
         "{{PACKAGE_DIR}}": f"{STATE_DIRS[state_key]}/{folder_name}",
@@ -1725,7 +2023,11 @@ def cmd_archive(args: argparse.Namespace) -> int:
             ok, err = has_substantive_artifact(fpath, tpl_pkg / opt_name)
             waiver = parse_artifact_waiver(fpath, waiver_kind)
             if ok:
-                artifact_notes.append(f"  ✅ {opt_name}：已填写")
+                closure_errs = check_archive_artifact_closure(fpath, waiver_kind)
+                if closure_errs:
+                    artifact_errors.extend(closure_errs)
+                else:
+                    artifact_notes.append(f"  ✅ {opt_name}：已填写且验收闭环通过")
             elif waiver:
                 artifact_notes.append(f"  ⚠️ WAIVED [{waiver_kind} / {opt_name}]：{waiver}")
             else:
@@ -1895,7 +2197,8 @@ def cmd_install_harness_hooks(args: argparse.Namespace) -> int:
         return 1
 
     # 先校验 --doc-root 与已有 .godkey.json，再落盘 Hook 文件（防止校验失败遗留脏写）
-    mode, _, _, _ = discover_project_doc(project_root, args.doc_root)
+    mode, _, cfg, _ = discover_project_doc(project_root, args.doc_root)
+    require_archive_approval = bool((cfg or {}).get("guard", {}).get("requireArchiveApproval", False))
 
     try:
         written, fell_back = install_harness_hooks(
@@ -1905,6 +2208,7 @@ def cmd_install_harness_hooks(args: argparse.Namespace) -> int:
             doc_root=args.doc_root,
             portable=args.portable,
             script_path_override=args.script_path,
+            require_archive_approval=require_archive_approval,
         )
     except (ValueError, json.JSONDecodeError, OSError) as exc:
         print(f"❌ 安装宿主 Hook 失败：{exc}", file=sys.stderr)

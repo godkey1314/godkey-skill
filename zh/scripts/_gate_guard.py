@@ -10,6 +10,7 @@
      * 受保护守卫/门禁配置与脚本（仓内/全局 `.agents/hooks.json`、`.claude/settings*.json`、`.gemini/**/hooks.json`、`.git/hooks/*`、`.godkey.json` 及项目外部 `skill_root/scripts/*`）子 Agent 硬拒、主会话强制人工确认（Antigravity `force_ask` / Claude Code `ask`）；
      * 未读 `SKILL.md` 及角色必读 `requiredStandards`（或压缩后未重读）禁止改业务源码/关键配置；
      * 按三态 `guard.blockLeadSourceEdits`（默认 `false` / `"orchestrator"` / `true`）精细控制总包改非 `godkey-lead-owned` 业务源码边界；
+     * 可选 `guard.requireArchiveApproval`（默认 `false`）：开启并重跑 `install-harness-hooks` 后拦截 Shell 调用 `godkey_gate.py archive`（子 Agent 硬拒、主会话强制人工审批）；
    - 子 Agent 协议强注入：Antigravity 通过 `PreToolUse(invoke_subagent)` `overwrite.Prompt` 硬焊规范路径与角色铁律（支持多工作区防叠层去重与全角色骨架反伪造），Claude Code 通过 `SubagentStart` 注入 `additionalContext`（通用 `general-purpose` 子 Agent 注入中性协议防盲审泄密）；
    - 会话结束门禁：仅当 Git 工作区确实存在未提交变动且本窗口执行过写工具或派发过非只读施工子 Agent 时，复用 `evaluate_sync` + `run_quality_gates` 在 `Stop` 阶段防草率收工（绝不回退扫描 `HEAD~1..HEAD` 误拦只读问答回合）。
 3. 提供 `install-harness-hooks` 一键非破坏性安装 Antigravity `.agents/hooks.json` 与 Claude Code `.claude/settings.json`。
@@ -45,6 +46,7 @@ ALLOWED_GUARD_KEYS: Set[str] = {
     "enforceCompactionRecovery",
     "blockLeadSourceEdits",
     "requiredStandards",
+    "requireArchiveApproval",
 }
 ALLOWED_REQUIRED_STANDARDS_ROLES: Set[str] = {
     "always",
@@ -66,13 +68,16 @@ DEFAULT_GUARD: Dict[str, Any] = {
     "enforceCompactionRecovery": True,
     "blockLeadSourceEdits": False,
     "requiredStandards": None,
+    "requireArchiveApproval": False,
 }
 
 ANTIGRAVITY_HOOK_KEY = "godkey-guard"
 ANTIGRAVITY_PRETOOL_MATCHER = (
     "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent"
 )
+ANTIGRAVITY_PRETOOL_WITH_SHELL_MATCHER = f"{ANTIGRAVITY_PRETOOL_MATCHER}|run_command"
 CLAUDE_PRETOOL_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Agent|Task"
+CLAUDE_PRETOOL_WITH_SHELL_MATCHER = f"{CLAUDE_PRETOOL_MATCHER}|Bash"
 CLAUDE_MANAGED_TOKEN = "godkey_gate.py"
 
 SUBAGENT_ROLE_RE = re.compile(r"\[GODKEY-SUBAGENT-ROLE:\s*(worker|reviewer|explorer)\s*\]", re.IGNORECASE)
@@ -146,6 +151,54 @@ WRITE_TOOL_NAMES: Set[str] = {
     "multi_replace_file_content",
 }
 SUBAGENT_TOOL_NAMES: Set[str] = {"invoke_subagent", "agent", "task"}
+SHELL_TOOL_NAMES: Set[str] = {"run_command", "bash", "execute_command", "shell", "terminal"}
+
+_NON_EXEC_SHELL_CMDS: Set[str] = {
+    "echo",
+    "printf",
+    "write-host",
+    "write-output",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "findstr",
+    "select-string",
+    "git",
+    "cat",
+    "type",
+    "head",
+    "tail",
+    "sed",
+    "awk",
+}
+_LINE_CONTINUATION_RE = re.compile(r"(?:\\|`)\r?\n")
+_WIN_TRAILING_BS_CLOSE_RE = re.compile(r"^\s*(?:$|&&|\|\||[;|\r\n])")
+_PY_INTERP_BASENAME_RE = re.compile(r"^py(?:thon\d*(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)
+_PY_INLINE_EXEC_RE = re.compile(
+    r"(?:\b(?:runpy|subprocess|exec|cmd_archive)\b|os\.(?:system|popen|exec\w*|spawn\w*)|(?:import|from)\s+godkey_gate)",
+    re.IGNORECASE,
+)
+_VAR_ASSIGN_RE = re.compile(r"^(?:(?:export|set|local)\s+)?(?:\$)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$", re.IGNORECASE)
+_VAR_REF_RE = re.compile(r"^(?:\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|%([A-Za-z_][A-Za-z0-9_]*)%)$")
+_HEREDOC_PY_RE = re.compile(r"\b(?:py(?:thon\d*(?:\.\d+)*)?(?:\.exe)?)\b[^\r\n]*<<", re.IGNORECASE)
+_SHELL_WRAPPER_FLAGS: Dict[str, Set[str]] = {
+    "sh": {"-c", "-lc"},
+    "bash": {"-c", "-lc"},
+    "zsh": {"-c", "-lc"},
+    "dash": {"-c", "-lc"},
+    "ksh": {"-c", "-lc"},
+    "cmd": {"/c"},
+    "cmd.exe": {"/c"},
+    "pwsh": {"-c", "-command"},
+    "pwsh.exe": {"-c", "-command"},
+    "powershell": {"-c", "-command"},
+    "powershell.exe": {"-c", "-command"},
+}
+_INLINE_CMD_ARCHIVE_RE = re.compile(
+    r"""(?:['"]archive['"]|\bcmd_archive\b|godkey_gate(?:\.py)?(?:\s*["'])?\s+["']?archive(?:\b|['"\s]|$))""",
+    re.IGNORECASE,
+)
 
 DOC_ONLY_EXTS: Set[str] = {".md", ".markdown", ".txt", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".pdf"}
 ROOT_DOC_STATIC_PREFIXES: Tuple[str, ...] = (
@@ -403,7 +456,7 @@ def validate_guard_config(
         )
 
     result: Dict[str, Any] = dict(DEFAULT_GUARD)
-    for key in ("requireSkillRead", "injectSubagentProtocol", "enforceCompactionRecovery"):
+    for key in ("requireSkillRead", "injectSubagentProtocol", "enforceCompactionRecovery", "requireArchiveApproval"):
         if key in raw_guard and raw_guard[key] is not None:
             val = raw_guard[key]
             if not isinstance(val, bool):
@@ -540,7 +593,7 @@ def format_orchestration_config_summary(
         f"allowExplorerRecon={orch.get('allowExplorerRecon', True)}"
     )
     guard_parts: List[str] = []
-    for k in ("enforceCompactionRecovery", "injectSubagentProtocol", "requireSkillRead"):
+    for k in ("enforceCompactionRecovery", "injectSubagentProtocol", "requireSkillRead", "requireArchiveApproval"):
         if guard.get(k, DEFAULT_GUARD[k]):
             guard_parts.append(k)
     ble = guard.get("blockLeadSourceEdits", False)
@@ -557,7 +610,57 @@ def format_orchestration_config_summary(
         _, missing_std = resolve_required_standards(req_std, project_root, doc_root)
         if missing_std:
             lines.append(f"  ⚠️ guard.requiredStandards 存在未找到的文件（已跳过阻断防死锁，请核对路径）：{', '.join(missing_std)}")
+    if guard.get("requireArchiveApproval", False) and project_root is not None:
+        stale_hooks = _find_stale_archive_approval_hooks(project_root)
+        if stale_hooks:
+            lines.append(
+                f"  ⚠️ 已开启 guard.requireArchiveApproval，但现有 Hook 未含 Shell 匹配器（{', '.join(stale_hooks)}）；"
+                "请重跑 `godkey_gate.py install-harness-hooks` 使其生效。"
+            )
     return lines
+
+
+def _matcher_has_tool(matcher: object, tool_name: str) -> bool:
+    if not isinstance(matcher, str) or not matcher.strip():
+        return False
+    return tool_name in {part.strip() for part in matcher.split("|") if part.strip()}
+
+
+def _find_stale_archive_approval_hooks(project_root: Path) -> List[str]:
+    """结构化解析已安装 Hook 配置，检查 godkey-guard 的 PreToolUse matcher 是否已含 Shell 工具。"""
+    stale: List[str] = []
+    agy_hooks = project_root / ".agents" / "hooks.json"
+    if agy_hooks.is_file():
+        try:
+            agy_obj = json.loads(agy_hooks.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(agy_obj, dict) and isinstance(agy_obj.get(ANTIGRAVITY_HOOK_KEY), dict):
+                pre_entries = agy_obj[ANTIGRAVITY_HOOK_KEY].get("PreToolUse")
+                if isinstance(pre_entries, list) and not any(
+                    isinstance(e, dict) and _matcher_has_tool(e.get("matcher"), "run_command") for e in pre_entries
+                ):
+                    stale.append(".agents/hooks.json")
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    cl_hooks = project_root / ".claude" / "settings.json"
+    if cl_hooks.is_file():
+        try:
+            cl_obj = json.loads(cl_hooks.read_text(encoding="utf-8", errors="replace"))
+            hooks_root = cl_obj.get("hooks") if isinstance(cl_obj, dict) else None
+            pre_entries = hooks_root.get("PreToolUse") if isinstance(hooks_root, dict) else None
+            if isinstance(pre_entries, list):
+                gk_entries = [
+                    e
+                    for e in pre_entries
+                    if isinstance(e, dict)
+                    and isinstance(e.get("hooks"), list)
+                    and any(_is_claude_godkey_handler(h) for h in e["hooks"])
+                ]
+                if gk_entries and not any(_matcher_has_tool(e.get("matcher"), "Bash") for e in gk_entries):
+                    stale.append(".claude/settings.json")
+        except (OSError, json.JSONDecodeError):
+            pass
+    return stale
 
 
 def _extract_tool_calls(obj: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
@@ -1908,7 +2011,9 @@ def build_compaction_recovery_message(
         else ""
     )
     multi_compact_hint = (
-        f"\n- ⚠️ 压缩止损提醒：本会话已累计发生 {compaction_count} 次上下文压缩，长会话注意力会持续衰减；请尽快收尾当前功能包，完成后主动提示用户新开干净会话，勿继续往同一会话硬塞下一个大需求。"
+        f"\n- ⚠️ 压缩止损提醒：本会话已累计发生 {compaction_count} 次上下文压缩，长会话注意力会持续衰减；"
+        "严禁因上下文过载或急于收尾而把已复现缺陷降级成待办并抢跑 `godkey_gate.py archive`——"
+        "若无法在本会话清零全部实测缺陷，应停在 `02-进行中/` 记录完整交接点并提示用户新开干净会话续办。"
         if compaction_count >= 2 and effective_role is None
         else ""
     )
@@ -1918,7 +2023,7 @@ def build_compaction_recovery_message(
         "继续任何代码改动前，必须立即执行：\n"
         f"1. 用 {read_verb} 重新读取 `{skill_md}`{lead_req_hint} 及当前阶段对应的 `references/` 子流程（含 `{orch_ref}`）；\n"
         f"2. 重新读取活跃功能包（{pkg_names}）的 `01-方案.md` 与 `02-进展.md`；{orch_hint}{multi_compact_hint}\n"
-        "3. 严禁未重读规范直接改码（将被 PreToolUse 硬拦截）、严禁看报错样本凑词表/特例补丁、严禁边测边打补丁、严禁报喜藏忧与甩黑盒 A/B 按钮。"
+        "3. 严禁未重读规范直接改码（将被 PreToolUse 硬拦截）、严禁看报错样本凑词表/特例补丁、严禁边测边打补丁、严禁带未修缺陷抢跑 `archive` 或甩黑盒 A/B 按钮。"
     )
 
 
@@ -2097,6 +2202,318 @@ def _non_empty_str(args: Dict[str, Any], *keys: str) -> str:
     return ""
 
 
+def _is_escaped_quote_in_dquote(text: str, pos: int) -> bool:
+    """判断双引号内的 `\\"` 是否为转义引号；若紧接分隔符/行尾（如 Windows 目录 `"C:\\dir\\" && ...`）则视作闭合引号。"""
+    if pos + 1 >= len(text) or text[pos] != "\\" or text[pos + 1] != '"':
+        return False
+    return not bool(_WIN_TRAILING_BS_CLOSE_RE.match(text[pos + 2 :]))
+
+
+def _split_shell_segments(cmd: str) -> List[str]:
+    """按未落入引号内的 && / || / ; / | / 换行 切分 Shell 子命令，兼容 Windows 尾随反斜杠引号与 `python -c` 内部 `;`。"""
+    segments: List[str] = []
+    buf: List[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and not in_single and i + 1 < n:
+            nxt = cmd[i + 1]
+            if in_double and nxt == "\\":
+                buf.append(ch)
+                buf.append(nxt)
+                i += 2
+                continue
+            if in_double and nxt == '"':
+                if _is_escaped_quote_in_dquote(cmd, i):
+                    buf.append(ch)
+                    buf.append(nxt)
+                    i += 2
+                    continue
+                buf.append(ch)
+                i += 1
+                continue
+            if nxt in ("'", "\\") and not in_double:
+                buf.append(ch)
+                buf.append(nxt)
+                i += 2
+                continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch in (";", "\r", "\n"):
+                segments.append("".join(buf))
+                buf = []
+                i += 1
+                continue
+            if cmd[i : i + 2] in ("&&", "||"):
+                segments.append("".join(buf))
+                buf = []
+                i += 2
+                continue
+            if ch == "|":
+                segments.append("".join(buf))
+                buf = []
+                i += 1
+                continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        segments.append("".join(buf))
+    return segments
+
+
+def _extract_cmd_substitutions(cmd: str) -> List[str]:
+    """提取单引号外 `$(...)`、反引号及未加引号 `(...)` 子表达式内的子命令（双引号内正确跟踪 `in_double`，防撇号干扰）。"""
+    extracted: List[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and not in_single and i + 1 < n:
+            nxt = cmd[i + 1]
+            if in_double and nxt == "\\":
+                i += 2
+                continue
+            if in_double and nxt == '"' and _is_escaped_quote_in_dquote(cmd, i):
+                i += 2
+                continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if in_single:
+            i += 1
+            continue
+        is_dollar_sub = ch == "$" and i + 1 < n and cmd[i + 1] == "("
+        is_bare_paren_sub = (not in_double) and ch == "(" and (i == 0 or cmd[i - 1] in (" ", "\t", "\n", ";", "&", "|"))
+        if is_dollar_sub or is_bare_paren_sub:
+            depth = 1
+            start_inner = i + 2 if is_dollar_sub else i + 1
+            j = start_inner
+            sub_single = False
+            sub_double = False
+            while j < n and depth > 0:
+                c = cmd[j]
+                if c == "\\" and not sub_single and j + 1 < n and sub_double and cmd[j + 1] in ('"', "\\"):
+                    j += 2
+                    continue
+                if c == "'" and not sub_double:
+                    sub_single = not sub_single
+                elif c == '"' and not sub_single:
+                    sub_double = not sub_double
+                elif not sub_single and not sub_double:
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                inner = cmd[start_inner : j - 1].strip()
+                if inner:
+                    extracted.append(inner)
+                i = j
+                continue
+        if ch == "`":
+            j = i + 1
+            while j < n and cmd[j] != "`":
+                j += 1
+            if j < n:
+                inner = cmd[i + 1 : j].strip()
+                if inner:
+                    extracted.append(inner)
+                i = j + 1
+                continue
+        i += 1
+    return extracted
+
+
+def _tokenize_shell_segment(seg: str) -> List[str]:
+    """引号感知 Shell 词法切分，返回去外层引号后的参数 token 列表。"""
+    tokens: List[str] = []
+    buf: List[str] = []
+    in_single = False
+    in_double = False
+    has_tok = False
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
+        if ch == "\\" and not in_single and i + 1 < n:
+            nxt = seg[i + 1]
+            if in_double and nxt == "\\":
+                buf.append(nxt)
+                has_tok = True
+                i += 2
+                continue
+            if in_double and nxt == '"' and _is_escaped_quote_in_dquote(seg, i):
+                buf.append(nxt)
+                has_tok = True
+                i += 2
+                continue
+            if not in_double and nxt in (" ", "\t", '"', "'"):
+                buf.append(nxt)
+                has_tok = True
+                i += 2
+                continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            has_tok = True
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            has_tok = True
+            i += 1
+            continue
+        if not in_single and not in_double and ch in (" ", "\t"):
+            if has_tok:
+                tokens.append("".join(buf))
+                buf = []
+                has_tok = False
+            i += 1
+            continue
+        buf.append(ch)
+        has_tok = True
+        i += 1
+    if has_tok:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def _token_basename(tok: str) -> str:
+    return tok.replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def _is_gate_script_token(tok: str, gate_vars: Set[str]) -> bool:
+    norm = tok.strip().replace("\\", "/").lower()
+    if norm == "godkey_gate.py" or norm.endswith("/godkey_gate.py"):
+        return True
+    m_var = _VAR_REF_RE.match(tok.strip())
+    if m_var:
+        vname = next((g for g in m_var.groups() if g), "")
+        if vname.upper() in gate_vars:
+            return True
+    return False
+
+
+def _is_archive_arg_token(tok: str, archive_vars: Set[str]) -> bool:
+    t = tok.strip()
+    if t.lower() == "archive":
+        return True
+    m_var = _VAR_REF_RE.match(t)
+    if m_var:
+        vname = next((g for g in m_var.groups() if g), "")
+        if vname.upper() in archive_vars:
+            return True
+    return False
+
+
+def _inline_py_invokes_archive(code: str) -> bool:
+    low = code.lower()
+    if "godkey_gate" not in low or "archive" not in low:
+        return False
+    if not _PY_INLINE_EXEC_RE.search(code):
+        return False
+    scrubbed = re.sub(r"""['"]--mode['"]\s*,\s*['"]archive['"]""", "", code, flags=re.IGNORECASE)
+    scrubbed = re.sub(r"""--mode(?:\s*=|\s+)['"]?archive\b['"]?""", "", scrubbed, flags=re.IGNORECASE)
+    return bool(_INLINE_CMD_ARCHIVE_RE.search(scrubbed))
+
+
+def _is_godkey_archive_command(cmd: str, *, _depth: int = 0) -> bool:
+    """基于引号感知词法与嵌套命令替换判定是否执行 `godkey_gate.py archive`（防绕过且避免误报普通命令）。"""
+    if not cmd or _depth > 4:
+        return False
+    joined = _LINE_CONTINUATION_RE.sub(" ", cmd)
+    low = joined.lower()
+    if "godkey_gate" not in low or "archive" not in low:
+        return False
+
+    if _HEREDOC_PY_RE.search(joined) and _inline_py_invokes_archive(joined):
+        return True
+
+    for sub in _extract_cmd_substitutions(joined):
+        if _is_godkey_archive_command(sub, _depth=_depth + 1):
+            return True
+
+    gate_vars: Set[str] = set()
+    archive_vars: Set[str] = set()
+
+    for seg in _split_shell_segments(joined):
+        s = seg.strip()
+        if not s:
+            continue
+        m_assign = _VAR_ASSIGN_RE.match(s)
+        if m_assign:
+            vname = m_assign.group(1).upper()
+            vval = m_assign.group(2).strip().strip("\"'").replace("\\", "/").lower()
+            if vval == "godkey_gate.py" or vval.endswith("/godkey_gate.py"):
+                gate_vars.add(vname)
+                continue
+            if vval == "archive":
+                archive_vars.add(vname)
+                continue
+
+        tokens = _tokenize_shell_segment(s)
+        if not tokens:
+            continue
+        head_cmd = _token_basename(tokens[0].lstrip("&"))
+        if head_cmd in _NON_EXEC_SHELL_CMDS:
+            continue
+
+        # 3) 常见 Shell 包装器（bash -c / sh -c / cmd /c / pwsh -Command）递归解包核验
+        for idx, tok in enumerate(tokens):
+            wrapper_flags = _SHELL_WRAPPER_FLAGS.get(_token_basename(tok.lstrip("&")))
+            if not wrapper_flags:
+                continue
+            for fidx in range(idx + 1, len(tokens)):
+                ftok = tokens[fidx]
+                flow = ftok.lower()
+                if flow in wrapper_flags and fidx + 1 < len(tokens):
+                    inner_cmd = " ".join(tokens[fidx + 1 :])
+                    if _is_godkey_archive_command(inner_cmd, _depth=_depth + 1):
+                        return True
+                    break
+                if flow.startswith("-c") and len(ftok) > 2 and "-c" in wrapper_flags:
+                    if _is_godkey_archive_command(ftok[2:], _depth=_depth + 1):
+                        return True
+                    break
+
+        # 4) Python -c 内联执行检查（兼容多环境变量前缀及无空格 `-c"..."`）
+        has_py = any(_PY_INTERP_BASENAME_RE.match(_token_basename(t.lstrip("&"))) for t in tokens)
+        if has_py:
+            for idx, tok in enumerate(tokens):
+                if tok == "-c" and idx + 1 < len(tokens) and _inline_py_invokes_archive(tokens[idx + 1]):
+                    return True
+                if tok.startswith("-c") and len(tok) > 2 and _inline_py_invokes_archive(tok[2:]):
+                    return True
+
+        # 5) 直接脚本调用 / `python -m godkey_gate archive` / 变量展开调用
+        for idx, tok in enumerate(tokens):
+            is_script = _is_gate_script_token(tok, gate_vars) or (
+                tok.lower() == "godkey_gate" and idx > 0 and tokens[idx - 1] == "-m"
+            )
+            if is_script and idx + 1 < len(tokens) and _is_archive_arg_token(tokens[idx + 1], archive_vars):
+                return True
+    return False
+
+
 def handle_guard_event(
     *,
     harness: str,
@@ -2239,6 +2656,38 @@ def handle_guard_event(
     if event == "pre-tool":
         tool_name, tool_args = _extract_pre_tool_info(harness, data)
         tlow = tool_name.lower()
+
+        if tlow in SHELL_TOOL_NAMES:
+            raw_cmd = _non_empty_str(tool_args, "CommandLine", "command", "cmd")
+            if _is_godkey_archive_command(raw_cmd):
+                if effective_role is not None:
+                    deny_msg = (
+                        f"【GodKey 硬门禁】子 Agent（{effective_role}）严禁越权执行 `godkey_gate.py archive` 归档功能包！"
+                    )
+                    if harness == "antigravity":
+                        _emit_json({"decision": "deny", "reason": deny_msg})
+                        return 0
+                    print(deny_msg, file=sys.stderr)
+                    return 2
+                if guard_cfg.get("requireArchiveApproval", False):
+                    ask_msg = (
+                        "【GodKey 归档人工审批】当前项目已开启 `guard.requireArchiveApproval`，"
+                        "执行 `godkey_gate.py archive` 归档功能包须经用户显式确认（请核实实测与盲验缺陷已全部清零）。"
+                    )
+                    if harness == "antigravity":
+                        _emit_json({"decision": "force_ask", "reason": ask_msg})
+                        return 0
+                    _emit_json(
+                        {
+                            "hookSpecificOutput": {
+                                "hookEventName": "PreToolUse",
+                                "permissionDecision": "ask",
+                                "permissionDecisionReason": ask_msg,
+                            }
+                        }
+                    )
+                    return 0
+            return _emit_allow(harness, event)
 
         if tlow in SUBAGENT_TOOL_NAMES:
             type_name = _non_empty_str(tool_args, "TypeName", "subagent_type")
@@ -2754,6 +3203,7 @@ def _prepare_antigravity_hooks(
     doc_root: Optional[str] = None,
     portable: bool = False,
     script_path_override: Optional[str] = None,
+    require_archive_approval: bool = False,
 ) -> Tuple[Path, str, bool]:
     target = project_root / ".agents" / "hooks.json"
     existing: Dict[str, Any] = {}
@@ -2776,11 +3226,12 @@ def _prepare_antigravity_hooks(
         doc_root=doc_root, portable=portable, script_path_override=script_path_override,
     )
 
+    pretool_matcher = ANTIGRAVITY_PRETOOL_WITH_SHELL_MATCHER if require_archive_approval else ANTIGRAVITY_PRETOOL_MATCHER
     existing[ANTIGRAVITY_HOOK_KEY] = {
         "PreInvocation": [{"type": "command", "command": cmd_pre_inv, "timeout": 15}],
         "PreToolUse": [
             {
-                "matcher": ANTIGRAVITY_PRETOOL_MATCHER,
+                "matcher": pretool_matcher,
                 "hooks": [{"type": "command", "command": cmd_pre_tool, "timeout": 15}],
             }
         ],
@@ -2828,6 +3279,7 @@ def _prepare_claude_hooks(
     doc_root: Optional[str] = None,
     portable: bool = False,
     script_path_override: Optional[str] = None,
+    require_archive_approval: bool = False,
 ) -> Tuple[Path, str, bool]:
     target = project_root / ".claude" / "settings.json"
     existing: Dict[str, Any] = {}
@@ -2858,10 +3310,11 @@ def _prepare_claude_hooks(
         doc_root=doc_root, portable=portable, script_path_override=script_path_override,
     )
 
+    pretool_matcher = CLAUDE_PRETOOL_WITH_SHELL_MATCHER if require_archive_approval else CLAUDE_PRETOOL_MATCHER
     desired: Dict[str, List[Dict[str, Any]]] = {
         "SessionStart": [{"matcher": "compact", "hooks": [{"type": "command", "command": cmd_compact}]}],
         "SubagentStart": [{"hooks": [{"type": "command", "command": cmd_sub}]}],
-        "PreToolUse": [{"matcher": CLAUDE_PRETOOL_MATCHER, "hooks": [{"type": "command", "command": cmd_pre_tool}]}],
+        "PreToolUse": [{"matcher": pretool_matcher, "hooks": [{"type": "command", "command": cmd_pre_tool}]}],
         "Stop": [{"hooks": [{"type": "command", "command": cmd_stop}]}],
     }
 
@@ -2882,19 +3335,30 @@ def install_harness_hooks(
     doc_root: Optional[str] = None,
     portable: bool = False,
     script_path_override: Optional[str] = None,
+    require_archive_approval: bool = False,
 ) -> Tuple[List[Path], bool]:
     """非破坏性原子校验后安装 Antigravity / Claude Code 引擎级硬守卫配置，返回 (written_paths, portable_fell_back_to_abs)。"""
     staged: List[Tuple[Path, str]] = []
     fell_back = False
     if harness in ("antigravity", "all"):
         p, content, fb = _prepare_antigravity_hooks(
-            project_root, script_path, doc_root=doc_root, portable=portable, script_path_override=script_path_override
+            project_root,
+            script_path,
+            doc_root=doc_root,
+            portable=portable,
+            script_path_override=script_path_override,
+            require_archive_approval=require_archive_approval,
         )
         staged.append((p, content))
         fell_back = fell_back or fb
     if harness in ("claude-code", "all"):
         p, content, fb = _prepare_claude_hooks(
-            project_root, script_path, doc_root=doc_root, portable=portable, script_path_override=script_path_override
+            project_root,
+            script_path,
+            doc_root=doc_root,
+            portable=portable,
+            script_path_override=script_path_override,
+            require_archive_approval=require_archive_approval,
         )
         staged.append((p, content))
         fell_back = fell_back or fb

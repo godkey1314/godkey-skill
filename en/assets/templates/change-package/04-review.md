@@ -12,10 +12,10 @@
 
 ## 2. Residual Risks, Uncovered Blind Spots & Overall Verdict (Anti-Good-News First)
 
-- **Residual defects & known physical limitations**: [TODO: List ALL unresolved defects, counterexamples, and upstream limitations FIRST; never bury known own design defects as "future follow-ups" while claiming 0 defects; if none, state verified scope explicitly]
+- **Residual defects & known physical limitations**: [TODO: List ALL unresolved defects, counterexamples, and external/upstream limitations FIRST (any attribution to external/upstream limitations MUST include raw input, actual output, and local code-location evidence); never downgrade reproducible own-implementation defects into "future follow-ups" and archive with open bugs; if none, state verified scope explicitly]
 - **Uncovered blind spots**: [TODO: Uncovered environments, scenarios, or data boundaries]
-- **Overall verdict**: [TODO: BLOCK pending fixes / PASS (1 full blind review + incremental re-check with zero P0/P1)]
-- **P0 / P1 / P2 / P3 count**: P0 = 0, P1 = 0, P2 = 0, P3 = 0
+- **Overall verdict**: [TODO: BLOCK pending fixes / PASS (1 full blind review + incremental re-check with zero open P0/P1 or verification-reproduced defects)]
+- **Open P0 / P1 count**: P0 = 0, P1 = 0 (must both be 0 to archive; log resolved items in Sections 3 & 8; P2 = 0, P3 = 0)
 
 ## 3. Issue List (P0 / P1 / P2 / P3)
 
@@ -60,8 +60,8 @@
 - **Incremental Re-Check (if P0/P1 reworked)**: [Verify only the incremental fix `git diff` and affected boundary; P2/P3 and minor polish never trigger another full-repo blind review; hard cap: 2 rounds]
 
 ### Acceptance Checklist
-- [ ] All Lens A & context-free Lens B P0/P1 issues and current-round pattern-spread defects resolved and verified via incremental re-check
+- [ ] All Lens A, context-free Lens B, pattern-spread, and verification-reproduced P0/P1 or own-implementation defects resolved and verified via incremental re-check
 - [ ] Zero cross-domain master-data copying, zero prototype layout porting, zero sample-overfitting keyword/regex patches, zero fake splits, zero copied legacy broken windows, zero production test backdoors, and zero test cheating
 - [ ] Frozen-code zero-overlap unseen sample / adversarial verification completed for rules/parsers/algorithms/data pipelines (mark N/A if not applicable)
-- [ ] Dead code and compatibility junk completely deleted; no known own design defects hidden as "future follow-ups"
-- [ ] Static truth docs synchronized with latest design, and `godkey_gate.py` (static sync + `qualityGates` + `scopeLimits`) returns `PASS`
+- [ ] Dead code and compatibility junk completely deleted; no known own design/implementation defects downgraded to "future follow-ups" (any external/upstream limitations backed by input + output + local code evidence)
+- [ ] Static truth docs synchronized with latest design, and `godkey_gate.py` (artifact closure + static sync + `qualityGates` + `scopeLimits`) returns `PASS`

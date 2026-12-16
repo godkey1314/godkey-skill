@@ -167,11 +167,11 @@ If created in `01-draft/`, wait for user approval and run `python <skill-path>/s
 **Goal**: Break implementer confirmation bias and athlete-as-referee fixture gaming using **Code Freeze + stateless orthogonal dual-lens review + independent unseen holdout verification + anti-good-news delivery**.
 
 1. **Mandatory Code Freeze + 1 Full Blind Review + Incremental Diff Re-Check** (see [Code Review](code-review.md) and [Orchestration Mode](orchestration-mode.md)):
-   - **Code Freeze**: Zero edits or ad-hoc patches during review and verification — surface all real defects in one pass;
+   - **Code Freeze**: Zero edits or ad-hoc patches during a review/verification run — surface all real defects in one pass; **Code Freeze never exempts fixing**: any own-implementation, contract, or functional defect reproduced during testing/verification is a P1 blocker that MUST return to Pass 2/3 for root-cause repair and re-verification rather than being deferred as a "known edge case" or "follow-up" before archiving;
    - **Lens A (Context-Aware)**: Verify real `git diff` against `01-plan.md` and blueprints for rules, domain ownership, boundaries, contracts, and security;
    - **Lens B (1 Context-Free Full Read-Only Blind Review)**: Pass ONLY real `git diff`, complete modified/added file list (incl. tests), and project standards paths — **never pass chat history, author excuses, or priming "focus only on these items" checklists**;
-   - **Severity triage & incremental re-check**: After pattern spread, **only P0/P1 block approval** (P2/P3 and minor polish never trigger another full-repo blind review); in Orchestration Mode, **reuse warm Worker contexts** for fixes and verify only the **incremental fix `git diff`** unless architecture changed (**hard cap: 2 rounds**; escalate if exceeded);
-   - **Anti-good-news persistence**: Write `04-review.md` **residual defects & uncovered blind spots FIRST, highlights LAST**; never declare `0 P0/P1/P2` or archive while known own design defects remain.
+   - **Severity triage & incremental re-check**: After pattern spread, **only P0/P1 block approval** (pure style/minor polish P2/P3 never trigger another full-repo blind review, whereas verification-reproduced own defects block archive as P1); attributing any failure to external/upstream limitations requires **tri-part evidence (raw input + actual output + local code location)**; in Orchestration Mode, **reuse warm Worker contexts** for fixes and verify only the **incremental fix `git diff`** unless architecture changed (**hard cap: 2 rounds**; escalate if exceeded);
+   - **Anti-good-news persistence**: Write `04-review.md` **residual defects & uncovered blind spots FIRST, highlights LAST**; never declare `0 P0/P1/P2` or archive while known own defects remain (if context is overloaded, stop cleanly in `02-active/` for handoff instead of rushing `archive`).
 2. **Anti-Goodhart Testing & Independent Unseen Holdout Verification**:
    - Follow [Testing Workflow](testing-workflow.md) to verify real chains and observable business behavior; for rule/parser/algorithm/data-pipeline work, execute independent frozen-code verification against **zero-overlap unseen real samples or adversarial edge cases** (never rely solely on implementer-fitted fixture JSON), and record results in `03-test.md`.
 
@@ -179,7 +179,7 @@ If created in `01-draft/`, wait for user approval and run `python <skill-path>/s
 
 ## Pass 5: Static Truth Sync + Unified Quality & Scope Gate (Gate 5 — Hard Gate)
 
-**Goal**: Let the deterministic CLI verify **static truth sync + `scopeLimits` guardrails + `qualityGates` quality checks** in one shot — all three must pass to `PASS`, eliminating verbal rubber-stamping.
+**Goal**: Let the deterministic CLI verify **report closure (`archive`) + static truth sync + `scopeLimits` guardrails + `qualityGates` quality checks** in one shot — all must pass to `PASS`, eliminating verbal rubber-stamping and archiving with open defects.
 
 ### 1. Synchronize Affected Static Truth Snapshots
 - Feature/API/business rules changed -> update `04-feature-design/` (`lite`: `02-architecture-and-design.md`)
@@ -194,7 +194,7 @@ If created in `01-draft/`, wait for user approval and run `python <skill-path>/s
 
 ### 2. Run the Deterministic Gate CLI & Show Actual `PASS` Output
 
-The commands below **uniformly execute static sync + `scopeLimits` guardrails + `qualityGates` quality checks** per `.godkey.json` (pure doc edits automatically skip `qualityGates` in `commit`/`strict`/`hotfix`; feature `archive` always runs them; standalone `review` packages skip them):
+The commands below **uniformly execute report closure (`archive`) + static sync + `scopeLimits` guardrails + `qualityGates` quality checks** per `.godkey.json` (pure doc edits automatically skip `qualityGates` in `commit`/`strict`/`hotfix`; feature `archive` always runs them; standalone `review` packages skip them):
 
 - **Mid-iteration checkpoint (feature spans more sessions)**:
   ```bash

@@ -60,6 +60,7 @@
     "requireSkillRead": true,
     "injectSubagentProtocol": true,
     "enforceCompactionRecovery": true,
-    "blockLeadSourceEdits": false
+    "blockLeadSourceEdits": false,
+    "requireArchiveApproval": false
   }
 }

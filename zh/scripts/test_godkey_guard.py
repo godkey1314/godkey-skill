@@ -2870,6 +2870,204 @@ class TestGodKeyGuard(unittest.TestCase):
                 self.assertIn("biz_doc/06-开发规范", worst_prompt)
                 self.assertIn("line-120:", worst_prompt)
 
+    def test_require_archive_approval_and_compaction_anti_rush_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "proj"
+            repo.mkdir()
+            init_godkey_repo(repo, profile="lite")
+            cfg_path = repo / "doc" / ".godkey.json"
+            base_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+
+            # 1) 默认关闭 requireArchiveApproval -> 安装 Hook 不含 run_command / Bash
+            res_inst0 = run_cli("install-harness-hooks", "--harness", "all", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_inst0.returncode, 0, res_inst0.stderr)
+            agy0 = json.loads((repo / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            self.assertNotIn("run_command", agy0["godkey-guard"]["PreToolUse"][0]["matcher"])
+            cl0 = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            self.assertNotIn("Bash", cl0["hooks"]["PreToolUse"][0]["matcher"])
+
+            # 2) 非布尔 requireArchiveApproval 被配置校验拒绝且无 Traceback
+            cfg_path.write_text(
+                json.dumps({**base_cfg, "guard": {"requireArchiveApproval": "yes"}}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            res_bad = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertNotIn("Traceback", res_bad.stderr)
+
+            # 3) 开启 requireArchiveApproval=true -> audit 提示重装 Hook；重装后含 Shell matcher 且告警消除
+            cfg_path.write_text(
+                json.dumps({**base_cfg, "guard": {"requireArchiveApproval": True}}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            res_stale = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_stale.returncode, 0, res_stale.stderr)
+            self.assertIn("requireArchiveApproval", res_stale.stdout)
+            self.assertIn("install-harness-hooks", res_stale.stdout)
+
+            res_inst1 = run_cli("install-harness-hooks", "--harness", "all", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_inst1.returncode, 0, res_inst1.stderr)
+            agy1 = json.loads((repo / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            self.assertIn("run_command", agy1["godkey-guard"]["PreToolUse"][0]["matcher"])
+            cl1 = json.loads((repo / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            self.assertIn("Bash", cl1["hooks"]["PreToolUse"][0]["matcher"])
+
+            res_clean_audit = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_clean_audit.returncode, 0)
+            self.assertNotIn("未含 Shell 匹配器", res_clean_audit.stdout)
+
+            # 4) 主会话执行 godkey_gate.py archive（含带空格引号路径、引号子命令、命令替换、Windows 尾随反斜杠、续行、变量、-m、runpy 与 heredoc）-> Antigravity force_ask / Claude ask
+            for cmd in (
+                'python "C:\\My Skills\\godkey-skill\\scripts\\godkey_gate.py" archive my-pkg --project-root .',
+                'python scripts/godkey_gate.py "archive" my-pkg',
+                "echo ok && python scripts/godkey_gate.py archive my-pkg",
+                "echo $(python scripts/godkey_gate.py archive my-pkg)",
+                'echo "C:\\dir\\" && python scripts/godkey_gate.py archive my-pkg',
+                "python scripts/godkey_gate.py \\\n  archive my-pkg",
+                'GATE=scripts/godkey_gate.py; python "$GATE" archive my-pkg',
+                "python -m godkey_gate archive my-pkg",
+                "python -c \"import runpy,sys; sys.argv=['p','archive','my-pkg']; runpy.run_path('godkey_gate.py')\"",
+                "python - <<EOF\nimport runpy,sys\nsys.argv=['p','archive','my-pkg']\nrunpy.run_path('godkey_gate.py')\nEOF",
+                "python -c \"import os; os.system('python scripts/godkey_gate.py archive my-pkg')\"",
+                "python -c \"import subprocess; subprocess.run('python scripts/godkey_gate.py archive my-pkg', shell=True)\"",
+                'bash -c "python scripts/godkey_gate.py archive my-pkg"',
+                'pwsh -Command "python scripts/godkey_gate.py archive my-pkg"',
+                "python -c\"import runpy,sys; sys.argv=['p','archive','my-pkg']; runpy.run_path('godkey_gate.py')\"",
+                "echo \"don't $(python scripts/godkey_gate.py archive my-pkg)\"",
+                "env A=1 B=2 C=3 python -c \"import runpy,sys; sys.argv=['p','archive','my-pkg']; runpy.run_path('godkey_gate.py')\"",
+                "Write-Output (python scripts/godkey_gate.py archive my-pkg)",
+                'echo "foo\\\\" bar && python scripts/godkey_gate.py archive my-pkg',
+            ):
+                res_ag = run_cli(
+                    "guard", "--harness", "antigravity", "--event", "pre-tool",
+                    cwd=repo,
+                    stdin_data=json.dumps({
+                        "cwd": str(repo),
+                        "toolCall": {"name": "run_command", "args": {"CommandLine": cmd}},
+                    }),
+                )
+                self.assertEqual(res_ag.returncode, 0, res_ag.stderr)
+                out_ag = json.loads(res_ag.stdout)
+                self.assertEqual(out_ag["decision"], "force_ask", cmd)
+
+                res_cl = run_cli(
+                    "guard", "--harness", "claude-code", "--event", "pre-tool",
+                    cwd=repo,
+                    stdin_data=json.dumps({
+                        "cwd": str(repo),
+                        "tool_name": "Bash",
+                        "tool_input": {"command": cmd},
+                    }),
+                )
+                self.assertEqual(res_cl.returncode, 0, res_cl.stderr)
+                out_cl = json.loads(res_cl.stdout)
+                self.assertEqual(out_cl["hookSpecificOutput"]["permissionDecision"], "ask", cmd)
+
+            # 5) 子 Agent 企图调用 godkey_gate.py archive -> 硬拒（Antigravity deny / Claude Code exit 2）
+            w_tr = Path(tmp) / "w_archive.jsonl"
+            write_jsonl(w_tr, [ag_subagent_first_record("worker", "实现模块")])
+            res_w_ag = run_cli(
+                "guard", "--harness", "antigravity", "--event", "pre-tool",
+                cwd=repo,
+                stdin_data=json.dumps({
+                    "cwd": str(repo),
+                    "transcriptPath": str(w_tr),
+                    "toolCall": {"name": "run_command", "args": {"CommandLine": "python godkey_gate.py archive my-pkg"}},
+                }),
+            )
+            self.assertEqual(json.loads(res_w_ag.stdout)["decision"], "deny")
+
+            res_w_cl = run_cli(
+                "guard", "--harness", "claude-code", "--event", "pre-tool",
+                cwd=repo,
+                stdin_data=json.dumps({
+                    "cwd": str(repo),
+                    "agent_id": "sub-1",
+                    "agent_type": "Explore",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "python godkey_gate.py archive my-pkg"},
+                }),
+            )
+            self.assertEqual(res_w_cl.returncode, 2)
+
+            # 6) 非 archive 命令（check-sync --mode archive / git commit / rg / gh issue 标题 / python -c 只读查看源码）-> 零误伤放行
+            for safe_cmd in (
+                "python scripts/godkey_gate.py check-sync --mode archive --project-root .",
+                'git commit -m "fix godkey_gate.py archive check"',
+                'rg "godkey_gate.py archive" zh/',
+                'gh issue create --title "Fix godkey_gate.py archive bug"',
+                "python -c \"p=open('zh/scripts/godkey_gate.py').read(); print('archive' in p)\"",
+                "python -c \"import subprocess; subprocess.run(['python','godkey_gate.py','check-sync','--mode','archive'])\"",
+                "python -c \"import os; os.system('python scripts/godkey_gate.py check-sync --mode archive')\"",
+                "echo '$(python scripts/godkey_gate.py archive my-pkg)'",
+                'bash -c "python scripts/godkey_gate.py check-sync --mode archive"',
+            ):
+                res_safe = run_cli(
+                    "guard", "--harness", "antigravity", "--event", "pre-tool",
+                    cwd=repo,
+                    stdin_data=json.dumps({
+                        "cwd": str(repo),
+                        "toolCall": {"name": "run_command", "args": {"CommandLine": safe_cmd}},
+                    }),
+                )
+                self.assertEqual(json.loads(res_safe.stdout)["decision"], "allow", safe_cmd)
+
+            # 7) 结构化 stale-hook 检测：其他插件含 run_command 不得掩盖 godkey-guard 缺失；Claude Bash|Edit 不得误报；portable hex runner 缺 Bash 须告警
+            (repo / ".agents" / "hooks.json").write_text(
+                json.dumps({
+                    "other-plugin": {"PreToolUse": [{"matcher": "run_command", "hooks": []}]},
+                    "godkey-guard": {"PreToolUse": [{"matcher": "edit_file|write_file", "hooks": []}]},
+                }),
+                encoding="utf-8",
+            )
+            (repo / ".claude" / "settings.json").write_text(
+                json.dumps({
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Edit|Write",
+                                "hooks": [{"type": "command", "command": "python -c \"import runpy; runpy.run_path('x'); 'guard'; 'claude-code'\""}],
+                            }
+                        ]
+                    }
+                }),
+                encoding="utf-8",
+            )
+            res_struct_stale = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertIn(".agents/hooks.json", res_struct_stale.stdout)
+            self.assertIn(".claude/settings.json", res_struct_stale.stdout)
+
+            (repo / ".claude" / "settings.json").write_text(
+                json.dumps({
+                    "hooks": {
+                        "PreToolUse": [
+                            {
+                                "matcher": "Bash|Edit|Write",
+                                "hooks": [{"type": "command", "command": "python godkey_gate.py guard --harness claude-code --event pre-tool"}],
+                            }
+                        ]
+                    }
+                }),
+                encoding="utf-8",
+            )
+            res_bash_first = run_cli("audit", "--project-root", str(repo), cwd=repo)
+            self.assertNotIn(".claude/settings.json", res_bash_first.stdout)
+
+            # 8) 多次压缩恢复消息明确包含禁止带病抢跑 archive 的止损铁律
+            c2_tr = Path(tmp) / "c2_anti_rush.jsonl"
+            write_jsonl(c2_tr, [
+                {"step_index": 10, "source": "SYSTEM", "type": "CHECKPOINT", "content": "c1"},
+                {"step_index": 20, "source": "SYSTEM", "type": "CHECKPOINT", "content": "c2"},
+            ])
+            res_c2 = run_cli(
+                "guard", "--harness", "antigravity", "--event", "pre-invocation",
+                cwd=repo,
+                stdin_data=json.dumps({"cwd": str(repo), "transcriptPath": str(c2_tr)}),
+            )
+            msg = json.loads(res_c2.stdout)["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("抢跑", msg)
+            self.assertIn("02-进行中/", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

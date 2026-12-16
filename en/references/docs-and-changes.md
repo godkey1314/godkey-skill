@@ -111,7 +111,7 @@ python <skill-path>/scripts/godkey_gate.py check-sync --mode hotfix --project-ro
 
 ## 5. `.godkey.json` Unified Gate Protocol (Static Sync + Quality Gates + Scope Guardrails)
 
-`godkey_gate.py` uses `.godkey.json` as the single source of truth for gate configuration, prints a summary of configured **`qualityGates`, `scopeLimits`, `orchestration`, and `guard`** during `audit`, and enforces **static doc sync + scope guardrails + quality gates** together in `check-sync` and `archive` — all three must be green to return `PASS`. All newly added config keys are optional and 100% backward-compatible with existing projects.
+`godkey_gate.py` uses `.godkey.json` as the single source of truth for gate configuration, prints a summary of configured **`qualityGates`, `scopeLimits`, `orchestration`, and `guard`** during `audit`, and enforces **report closure (`archive` rejects unchecked checklists, failing test-report table rows, open P0/P1 blockers, or `<!-- godkey-open-defects: N -->` with N>0 in `03-test.md` / `04-review.md`) + static doc sync + scope guardrails + quality gates** together — all must be green to return `PASS`. All newly added config keys are optional and 100% backward-compatible with existing projects.
 
 ### 1. Static Sync Triggers (`staticSyncRules` + `codePathHints`)
 
@@ -218,6 +218,7 @@ Configures execution routing and `godkey_gate.py guard` lifecycle hook switches 
     "injectSubagentProtocol": true,
     "enforceCompactionRecovery": true,
     "blockLeadSourceEdits": false,
+    "requireArchiveApproval": false,
     "requiredStandards": {
       "always": ["06-standards/coding-standards.md"],
       "reviewer": ["06-standards/coding-standards.md"]
@@ -236,6 +237,7 @@ Configures execution routing and `godkey_gate.py guard` lifecycle hook switches 
 | `guard.injectSubagentProtocol` | `true` | Automatically inject role-specific required standards paths & invariants into subagents (isolates blind reviewers, deduplicates across multi-root workspaces; keep `true` under Antigravity when `blockLeadSourceEdits` is enabled) |
 | `guard.enforceCompactionRecovery` | `true` | Automatically re-inject GodKey recovery mandate + active package summary after `CHECKPOINT` / `compact` events (adds a fresh-session stop-loss reminder after >= 2 compactions) |
 | `guard.blockLeadSourceEdits` | `false` | `false` (default — allows minor Lead wrap-up polish) / `"orchestrator"` (locks Lead only while an active package declares `<!-- godkey-execution-mode: orchestrator -->`) / `true` (global Lead source lock; `<!-- godkey-lead-owned: path -->` excepted) |
+| `guard.requireArchiveApproval` | `false` | When set to `true` and followed by `install-harness-hooks`, adds the shell tool to `PreToolUse`: subagents running `godkey_gate.py archive` are denied, and Lead invocations require explicit user confirmation (Antigravity `force_ask` / Claude Code `ask`) to prevent premature archiving during context fatigue (defaults to `false` with zero shell hook overhead) |
 | `guard.requiredStandards` | `null` (legacy any-standard fallback) | Optional relative path array or role-keyed map (`always` / `lead` / `worker` / `reviewer` / `explorer`; resolved relative to `doc_root` first, then `project_root`, rejecting absolute paths and `..` traversal); `PreToolUse` requires every configured file for the active role to be read before edits and names missing files explicitly, while subagent hooks inject exact per-role paths automatically |
 
 ### 5. Auditable Static-Sync & Artifact Waivers (Docs Only — Never Valid for `qualityGates` / `scopeLimits`)

@@ -912,6 +912,230 @@ class TestGodKeyGate(unittest.TestCase):
             self.assertNotEqual(res_ng.returncode, 0)
             self.assertIn("nongit-fail", res_ng.stderr)
 
+    def test_new_deduplicates_leading_date_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            run_cli("init", "--profile", "lite", "--project-root", str(repo), cwd=repo)
+
+            # 1) 传入自带日期前缀的名称 -> 不应拼出重复 YYYY-MM-DD_YYYY-MM-DD_
+            res1 = run_cli("new", "2026-12-16_重复日期功能", "--date", "2026-12-16", "--state", "active", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res1.returncode, 0, res1.stderr)
+            active_dir = repo / "doc" / "04-迭代变更" / "02-进行中"
+            pkg1 = active_dir / "2026-12-16_重复日期功能"
+            self.assertTrue(pkg1.is_dir(), list(active_dir.iterdir()))
+            self.assertIn("# 方案：重复日期功能", (pkg1 / "01-方案.md").read_text(encoding="utf-8"))
+
+            # 2) 同名（不带日期）再次创建应被防重拦截
+            res_dup = run_cli("new", "重复日期功能", "--date", "2026-12-16", "--state", "active", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_dup.returncode, 0)
+
+            # 3) 双层日期前缀也剥离干净
+            res2 = run_cli("new", "2026-12-15_2026-12-16_双日期功能", "--date", "2026-12-16", "--state", "active", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertTrue((active_dir / "2026-12-16_双日期功能").is_dir())
+
+            # 4) 纯日期无后缀不应被剥成空串
+            res3 = run_cli("new", "2026-12-16", "--date", "2026-12-16", "--state", "active", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+            self.assertTrue((active_dir / "2026-12-16_2026-12-16").is_dir())
+
+    def test_archive_closure_gate_blocks_open_defects_and_allows_clean_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "calc.py").write_text("def add(a, b): return a + b\n", encoding="utf-8")
+            run_cli("init", "--profile", "lite", "--project-root", str(repo), cwd=repo)
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: baseline")
+
+            run_cli("new", "闭环验收测试", "--state", "active", "--project-root", str(repo), cwd=repo)
+            pkg = [p for p in (repo / "doc" / "04-迭代变更" / "02-进行中").iterdir() if p.is_dir()][0]
+            fill_feature_artifacts(pkg, "闭环验收测试")
+            (repo / "src" / "calc.py").write_text("def add(a, b): return int(a) + int(b)\n", encoding="utf-8")
+            with (repo / "doc" / "02-架构与设计.md").open("a", encoding="utf-8") as fh:
+                fh.write("\n### 计算模块\n- `add(a, b)` 显式执行整数转换并求和。\n")
+
+            # 1) 03-测试.md 存在未勾选自检项 -> 阻断归档
+            (pkg / "03-测试.md").write_text(
+                "# 测试：闭环验收测试\n\n## 二、测试报告\n- 运行 `python -m unittest` 覆盖整数与边界输入\n\n### 测试卫生与反 Goodhart 自检\n- [x] 已验证业务可观测行为\n- [ ] 本轮测试复现的全部自身实现缺陷已修复并复验清零\n",
+                encoding="utf-8",
+            )
+            res_unchk = run_cli("archive", "闭环验收测试", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_unchk.returncode, 0)
+            self.assertIn("未勾选", res_unchk.stderr)
+
+            # 2) 03-测试.md 表格状态列存在 FAIL -> 阻断归档
+            (pkg / "03-测试.md").write_text(
+                "# 测试：闭环验收测试\n\n## 二、测试报告\n\n### 链路验证结果\n| 链路 | 测试文件 | 真实依赖说明 | 结果 |\n|---|---|---|---|\n| 核心计算 | tests/test_calc.py | 本地真实调用 | ❌ FAIL |\n\n### 自检\n- [x] 全部已核对\n",
+                encoding="utf-8",
+            )
+            res_tfail = run_cli("archive", "闭环验收测试", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_tfail.returncode, 0)
+            self.assertIn("FAIL", res_tfail.stderr)
+
+            # 3) 显式标记 <!-- godkey-open-defects: 2 --> -> 阻断归档
+            (pkg / "03-测试.md").write_text(
+                "# 测试：闭环验收测试\n<!-- godkey-open-defects: 2 -->\n## 结果\n- 覆盖常规与边界用例，实跑全部通过\n- [x] 全部勾选\n",
+                encoding="utf-8",
+            )
+            res_tag = run_cli("archive", "闭环验收测试", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_tag.returncode, 0)
+            self.assertIn("godkey-open-defects", res_tag.stderr)
+
+            # 恢复干净的 03-测试.md（含围栏代码块里的 `- [ ]` 示例不应误报）
+            (pkg / "03-测试.md").write_text(
+                "# 测试：闭环验收测试\n\n## 二、测试报告\n\n### 链路验证结果\n| 链路 | 测试文件 | 真实依赖说明 | 结果 |\n|---|---|---|---|\n| 核心计算 | tests/test_calc.py | 本地真实调用 | PASS |\n\n```markdown\n- [ ] 代码块内示例复选框不应误报\n```\n\n### 自检\n- [x] 本轮测试复现的全部自身实现缺陷已修复并复验清零\n",
+                encoding="utf-8",
+            )
+
+            # 4) 04-审查.md 总体结论仍为 BLOCK -> 阻断归档
+            (pkg / "04-审查.md").write_text(
+                "# 审查：闭环验收测试\n\n## 二、残余风险\n- **总体结论**：BLOCK 待修复\n- **未清零 P0 / P1 统计**：P0 = 0，P1 = 0\n\n### 验收标准\n- [x] 视角 A/B 已完成\n",
+                encoding="utf-8",
+            )
+            res_blk = run_cli("archive", "闭环验收测试", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_blk.returncode, 0)
+            self.assertIn("总体结论", res_blk.stderr)
+
+            # 5) 04-审查.md 未清零 P1 > 0 -> 阻断归档
+            (pkg / "04-审查.md").write_text(
+                "# 审查：闭环验收测试\n\n## 二、残余风险\n- **总体结论**：PASS\n- **未清零 P0 / P1 统计**：P0 = 0，P1 = 2\n\n### 验收标准\n- [x] 视角 A/B 已完成\n",
+                encoding="utf-8",
+            )
+            res_p1 = run_cli("archive", "闭环验收测试", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_p1.returncode, 0)
+            self.assertIn("P1=2", res_p1.stderr)
+
+            # 6) 04-审查.md P1 清单条目状态为 待修复 -> 阻断归档
+            (pkg / "04-审查.md").write_text(
+                "# 审查：闭环验收测试\n\n## 二、残余风险\n- **总体结论**：PASS\n- **未清零 P0 / P1 统计**：P0 = 0，P1 = 0\n\n## 三、问题清单\n### P1 高优先级\n- src/calc.py:1 缺少异常类型校验 | 复检状态：待修复\n\n### 验收标准\n- [x] 视角 A/B 已完成\n",
+                encoding="utf-8",
+            )
+            res_open_item = run_cli("archive", "闭环验收测试", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_open_item.returncode, 0)
+            self.assertIn("P0/P1 清单条目", res_open_item.stderr)
+
+            # 7) 真实闭环（含历史 BLOCK -> PASS 与 首轮未修复 -> 二轮已修复 PASS）-> ARCHIVE PASS
+            (pkg / "04-审查.md").write_text(
+                "# 审查：闭环验收测试\n\n## 二、残余风险\n- **总体结论**：首轮 BLOCK → 复检清零后 PASS\n- **P0 / P1 / P2 / P3 统计**：P0 = 0，P1 = 1（已全部修复清零），P2 = 0，P3 = 0\n\n## 三、问题清单\n### P1 高优先级\n- src/calc.py:1 缺少异常类型校验 | 复检状态：首轮待修复 → 二轮已修复 PASS\n\n### 验收标准\n- [x] 视角 A/B 与验证复现缺陷全部清零\n",
+                encoding="utf-8",
+            )
+            res_pass = run_cli("archive", "闭环验收测试", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_pass.returncode, 0, res_pass.stdout + res_pass.stderr)
+            self.assertIn("ARCHIVE PASS", res_pass.stdout)
+
+            # 8) 独立只读审查包（--type review）允许带着 BLOCK 与 P0/P1 结论正常归档
+            run_cli("new", "审查_现状审计", "--type", "review", "--state", "active", "--project-root", str(repo), cwd=repo)
+            rpkg = [p for p in (repo / "doc" / "04-迭代变更" / "02-进行中").iterdir() if "审查_现状审计" in p.name][0]
+            (rpkg / "04-审查.md").write_text(
+                "<!-- godkey-package-type: review -->\n# 审查：现状审计\n\n## 二、残余风险\n- **总体结论**：BLOCK 待后续立项修复\n- **未清零 P0 / P1 统计**：P0 = 1，P1 = 3\n\n### P0 阻塞\n- src/calc.py:1 严重越界问题 | 复检状态：待修复\n\n### 验收标准\n- [ ] 待后续功能包修复后核销\n",
+                encoding="utf-8",
+            )
+            res_rev = run_cli("archive", "审查_现状审计", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_rev.returncode, 0, res_rev.stdout + res_rev.stderr)
+            self.assertIn("ARCHIVE PASS", res_rev.stdout)
+
+    def test_archive_closure_adversarial_templates_tables_verdicts_and_redos(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "auth.py").write_text("def check(): return True\n", encoding="utf-8")
+            run_cli("init", "--profile", "lite", "--project-root", str(repo), cwd=repo)
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: baseline")
+
+            run_cli("new", "对抗闭环回归", "--state", "active", "--project-root", str(repo), cwd=repo)
+            pkg = [p for p in (repo / "doc" / "04-迭代变更" / "02-进行中").iterdir() if p.is_dir()][0]
+            fill_feature_artifacts(pkg, "对抗闭环回归")
+            (repo / "src" / "auth.py").write_text("def check(tok): return bool(tok)\n", encoding="utf-8")
+            with (repo / "doc" / "02-架构与设计.md").open("a", encoding="utf-8") as fh:
+                fh.write("\n### 鉴权模块\n- `check(tok)` 校验非空令牌。\n")
+
+            # 1) 官方模板「测试计划 — 核心用例概要（预期结果）」填 FAIL / 失败 / Error 不得误杀，且「FAIL -> PASS」闭环与转义竖线正常放行
+            (pkg / "03-测试.md").write_text(
+                "# 测试：对抗闭环回归\n\n"
+                "## 一、测试计划（测试流程 Pass 0~1）\n\n"
+                "### 核心用例概要\n"
+                "| 编号 | 场景 | 输入 / 操作 | 预期结果 | 优先级 |\n"
+                "|---|---|---|---|---|\n"
+                "| TC-03 | 异常路径 | 空令牌 | FAIL（阻断归档） | P1 |\n"
+                "| TC-04 | 异常返回 | 非法格式 | 失败（返回 400） | P1 |\n\n"
+                "## 二、测试报告（测试流程 Pass 5）\n\n"
+                "### 链路验证结果\n"
+                "| 链路 | 测试文件 | 命令（含转义 \\| 管道） | 结果 |\n"
+                "|---|---|---|---|\n"
+                "| 鉴权链路 | tests/test_auth.py | `echo a \\| pytest` | ❌ FAIL → ✅ PASS |\n\n"
+                "### 测试卫生与反 Goodhart 自检\n"
+                "- [x] 全部自检项与缺陷已清零\n",
+                encoding="utf-8",
+            )
+            # 正常 PASS 含“无阻断问题，无需返工” + 箭头清零 P0/P1 + 描述含 status: failed 但复检状态已修复 -> 必须 PASS
+            (pkg / "04-审查.md").write_text(
+                "# 审查：对抗闭环回归\n\n"
+                "## 二、残余风险\n"
+                "- **总体结论**：PASS（经 1 次全量盲审 + 增量复核，无阻断问题，无需返工）\n"
+                "- **未清零 P0 / P1 统计**：P0 = 1 -> 0，P1 = 2 -> 0\n\n"
+                "## 三、问题清单\n"
+                "### P1 高优先级\n"
+                "- api.py:20 修复接口返回 status: failed 时漏处理 | 复检状态：已修复 PASS\n\n"
+                "### 验收标准\n"
+                "- [x] 全部清零\n",
+                encoding="utf-8",
+            )
+            # 2) 验证各类高发漏报场景：先逐一检验必须 FAIL，再切回干净态检验 ARCHIVE PASS
+            failing_test_cases = [
+                # 含方括号/红点/汇总失败
+                "# 测试：对抗闭环回归\n\n## 二、测试报告\n| 链路 | 结果 |\n|---|---|\n| A | [FAIL] |\n- [x] 已核\n",
+                "# 测试：对抗闭环回归\n\n## 二、测试报告\n| 链路 | 结果 |\n|---|---|\n| B | 🔴 FAIL |\n- [x] 已核\n",
+                "# 测试：对抗闭环回归\n\n## 二、测试报告\n| 链路 | 结果 |\n|---|---|\n| C | 2 passed, 1 failed |\n- [x] 已核\n",
+            ]
+            clean_test = (pkg / "03-测试.md").read_text(encoding="utf-8")
+            clean_review = (pkg / "04-审查.md").read_text(encoding="utf-8")
+
+            for body in failing_test_cases:
+                (pkg / "03-测试.md").write_text(body, encoding="utf-8")
+                res = run_cli("archive", "对抗闭环回归", "--project-root", str(repo), cwd=repo)
+                self.assertNotEqual(res.returncode, 0, body)
+            (pkg / "03-测试.md").write_text(clean_test, encoding="utf-8")
+
+            failing_review_cases = [
+                # 表格数据行含“状态”字样不得被误跳过
+                "# 审查\n## 二、结论\n- **总体结论**：PASS\n## 三、问题清单\n### P1 高优先级\n| 来源 | 位置 | 问题描述 | 复检状态 |\n|---|---|---|---|\n| B | auth.py:42 | 登录状态机未校验过期 token | 待修复 |\n- [x] ok\n",
+                # 四级子标题不得退出 P1 检查 + 粗体标签含括号备注
+                "# 审查\n## 二、结论\n- **总体结论**：PASS\n## 三、问题清单\n### P1高优先级\n#### P1-1 登录越权\n- src/auth.py:1 缺校验 | **复检状态**：待修复（待二轮修复）\n- [x] ok\n",
+                # 修复建议含 -> 不得截断前面的复检状态
+                "# 审查\n## 二、结论\n- **总体结论**：PASS\n## 三、问题清单\n### P0阻塞\n- parser.py:88 | 复检状态：待修复 | 建议改为 fn() -> Result\n- [x] ok\n",
+                # BLOCK 不得被同行“无未通过的单测”抵消
+                "# 审查\n## 二、结论\n- **总体结论**：BLOCK（存在 1 项 P1 未修复；无未通过的单测）\n- [x] ok\n",
+                # 混合统计行含 OPEN 与两位数 10 open、无空格中文 P0=1
+                "# 审查\n## 二、结论\n- **总体结论**：PASS\n- **P0 / P1 统计**：P0 = 1（已全部修复），P1 = 1（OPEN）\n- [x] ok\n",
+                "# 审查\n## 二、结论\n- **总体结论**：PASS\n- **P0 / P1 统计**：P0 = 0, P1 = 10（已全部修复，10 项未修复）\n- [x] ok\n",
+                "# 审查\n## 二、结论\n- **总体结论**：PASS\n- **P0 / P1 统计**：当前P0=1，剩余P1=2\n- [x] ok\n",
+                # 遗留待修 / 阻塞 属于未清零状态，必须阻断归档
+                "# 审查\n## 二、结论\n- **总体结论**：PASS\n## 三、问题清单\n### P1 高优先级\n- src/auth.py:12 缺令牌刷新校验 | 复检状态：遗留待修（下版本处理）\n- [x] ok\n",
+                "# 审查\n## 二、结论\n- **总体结论**：PASS\n## 三、问题清单\n### P0 阻塞\n- src/auth.py:18 越权读取 | 复检状态：阻塞（待确认）\n- [x] ok\n",
+            ]
+            for body in failing_review_cases:
+                (pkg / "04-审查.md").write_text(body, encoding="utf-8")
+                res = run_cli("archive", "对抗闭环回归", "--project-root", str(repo), cwd=repo)
+                self.assertNotEqual(res.returncode, 0, body)
+
+            # 3) 正则回溯安全：5000 空格失配必须在极短线性时间内完成且不误报
+            (pkg / "04-审查.md").write_text(
+                clean_review + "\n### P1 高优先级\n- src/auth.py:2 status:" + (" " * 5000) + "PASS\n",
+                encoding="utf-8",
+            )
+            t0 = time.monotonic()
+            res_ok = run_cli("archive", "对抗闭环回归", "--project-root", str(repo), cwd=repo)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            self.assertIn("ARCHIVE PASS", res_ok.stdout)
+            self.assertLess(elapsed, 5.0, f"suspected ReDoS: elapsed={elapsed:.2f}s")
+
 
 if __name__ == "__main__":
     unittest.main()

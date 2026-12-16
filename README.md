@@ -51,11 +51,11 @@ GodKey Skill 是一套**语言无关、框架无关、宿主无关**的 Agent �
   - `init`：一键初始化 `full` 或 `lite` 模板；
   - `audit`：机器输出静态文档健康度、4 态变更包清单以及 `.godkey.json` 已配置的 `qualityGates` / `scopeLimits` / `orchestration` / `guard` 摘要；
   - `new` / `move` / `hotfix`：规范建包（支持 `--type feature|review`）、状态流转、小修台账；
-  - `check-sync` & `archive`：统一验收三类门禁，全绿才 `PASS`：
-    1. **静态真相同步**：核对 `git diff` 与功能包 `ops/`（支持 `archive` / `commit` / `strict` / `hotfix` 模式）；
+  - `check-sync` & `archive`：统一验收产物闭环与三类门禁，全绿才 `PASS`：
+    1. **产物闭环与静态真相同步**：`archive` 自动校验 `03-测试.md` / `04-审查.md` 不存在未勾选自检项、失败验证表行或未清零 P0/P1 阻断项（防带病归档），同时核对 `git diff` 与功能包 `ops/`（支持 `archive` / `commit` / `strict` / `hotfix` 模式）；
     2. **可插拔质量门禁（`qualityGates`）**：在 `.godkey.json` 声明项目任意语言的 Lint/类型检查/单测/构建命令（如 `ruff`/`eslint`/`golangci-lint`/`checkstyle` 等，支持 `{python}`、`{project_root}` 与 `whenChanged`），**严禁 CLI 绕过参数也不接受任何 waiver 豁免**；
     3. **范围护栏（`scopeLimits`）**：约束 `hotfixMaxFiles`（默认 `1`），并可按需启用 `maxModulesPerPackage`（推荐 `5`，强告警）、`warnFiles`（推荐 `20`，强告警）与 `blockFiles`（推荐 `40`，硬阻断且不可豁免；未配置时默认不启用以 100% 兼容老项目）；
-  - `install-hook` & `install-harness-hooks` & `guard`：`install-hook` 一键安装跨所有 Harness 通用的 Git `pre-commit` 钩子；`install-harness-hooks` 一键非破坏性安装 **Antigravity（`.agents/hooks.json`）与 Claude Code（`.claude/settings.json`）引擎级硬守卫（`guard`）**——支持按角色配置 `guard.requiredStandards` 逐篇强制校验必读核心规范（`PreToolUse` 点名缺失路径并自动注入子 Agent）、压缩恢复与多次压缩换新会话止损、多工作区防叠层注入，以及 `false` / `"orchestrator"` / `true` 三态 `blockLeadSourceEdits` 精细护栏。
+  - `install-hook` & `install-harness-hooks` & `guard`：`install-hook` 一键安装跨所有 Harness 通用的 Git `pre-commit` 钩子；`install-harness-hooks` 一键非破坏性安装 **Antigravity（`.agents/hooks.json`）与 Claude Code（`.claude/settings.json`）引擎级硬守卫（`guard`）**——支持按角色配置 `guard.requiredStandards` 逐篇强制校验必读核心规范（`PreToolUse` 点名缺失路径并自动注入子 Agent）、压缩恢复与多次压缩换新会话防抢跑止损、多工作区防叠层注入、`false` / `"orchestrator"` / `true` 三态 `blockLeadSourceEdits` 精细护栏，以及可选 `guard.requireArchiveApproval` 归档人工审批护栏。
 
 ### 5. 双层渐进披露 + 12 场景行为验证集
 - `SKILL.md`（判定层）只定义第零步动作门控与角色边界、关卡标准与阻塞铁律；执行细节、模板与决策表全部下沉到 `references/`，从机制上要求 AI 先读子流程再开工。

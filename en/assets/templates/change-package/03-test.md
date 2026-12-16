@@ -50,6 +50,7 @@
 - [ ] Zero test-cheating patterns (no constructor bypassing, lint/type suppression, or hand-rolled fake storage/framework engines)
 - [ ] Zero test-accommodating backdoor branches in production code (no null-checks, type probes, `if TESTING`, or relaxed validation)
 - [ ] All test files are placed by durable domain/module — zero process-named test files per task/batch/wave/ticket
+- [ ] All own-implementation defects reproduced during testing, blind holdout, or end-to-end verification are fixed and re-verified to zero (no unfixed bugs deferred as follow-ups; any attribution to external/upstream limitations includes raw input, actual output, and local code-location evidence)
 
 ### Uncovered Items & Follow-Up
 - [TODO: write "None" if fully covered]

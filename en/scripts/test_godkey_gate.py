@@ -839,6 +839,206 @@ class TestEnglishGodKeyGate(unittest.TestCase):
             self.assertNotEqual(res_ng.returncode, 0)
             self.assertIn("nongit-fail", res_ng.stderr)
 
+    def test_new_deduplicates_leading_date_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            run_cli("init", "--profile", "lite", "--project-root", str(repo), cwd=repo)
+
+            res1 = run_cli("new", "2026-12-16_dup-date-feature", "--date", "2026-12-16", "--state", "active", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res1.returncode, 0, res1.stderr)
+            active_dir = repo / "doc" / "04-changes" / "02-active"
+            pkg1 = active_dir / "2026-12-16_dup-date-feature"
+            self.assertTrue(pkg1.is_dir(), list(active_dir.iterdir()))
+            self.assertIn("# Plan: dup-date-feature", (pkg1 / "01-plan.md").read_text(encoding="utf-8"))
+
+            res_dup = run_cli("new", "dup-date-feature", "--date", "2026-12-16", "--state", "active", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_dup.returncode, 0)
+
+            res2 = run_cli("new", "2026-12-15_2026-12-16_double-date", "--date", "2026-12-16", "--state", "active", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            self.assertTrue((active_dir / "2026-12-16_double-date").is_dir())
+
+            res3 = run_cli("new", "2026-12-16", "--date", "2026-12-16", "--state", "active", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res3.returncode, 0, res3.stderr)
+            self.assertTrue((active_dir / "2026-12-16_2026-12-16").is_dir())
+
+    def test_archive_closure_gate_blocks_open_defects_and_allows_clean_closure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "calc.py").write_text("def add(a, b): return a + b\n", encoding="utf-8")
+            run_cli("init", "--profile", "lite", "--project-root", str(repo), cwd=repo)
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: baseline")
+
+            run_cli("new", "closure-gate-test", "--state", "active", "--project-root", str(repo), cwd=repo)
+            pkg = [p for p in (repo / "doc" / "04-changes" / "02-active").iterdir() if p.is_dir()][0]
+            fill_feature_artifacts(pkg, "closure-gate-test")
+            (repo / "src" / "calc.py").write_text("def add(a, b): return int(a) + int(b)\n", encoding="utf-8")
+            with (repo / "doc" / "02-architecture-and-design.md").open("a", encoding="utf-8") as fh:
+                fh.write("\n### Calculator Module\n- `add(a, b)` explicitly coerces integers before summing.\n")
+
+            (pkg / "03-test.md").write_text(
+                "# Testing: closure-gate-test\n\n## 2. Test Report\n- Executed `python -m unittest` across nominal and edge cases\n\n### Test Hygiene & Anti-Goodhart Self-Check\n- [x] Verified observable business behavior\n- [ ] All own-implementation defects reproduced during verification are fixed\n",
+                encoding="utf-8",
+            )
+            res_unchk = run_cli("archive", "closure-gate-test", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_unchk.returncode, 0)
+            self.assertIn("unchecked checklist", res_unchk.stderr)
+
+            (pkg / "03-test.md").write_text(
+                "# Testing: closure-gate-test\n\n## 2. Test Report\n\n### Chain Verification Matrix\n| Chain | Test File | Real Dependency Note | Status |\n|---|---|---|---|\n| Core calc | tests/test_calc.py | Real local execution | FAIL |\n\n### Self-Check\n- [x] All verified\n",
+                encoding="utf-8",
+            )
+            res_tfail = run_cli("archive", "closure-gate-test", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_tfail.returncode, 0)
+            self.assertIn("FAIL", res_tfail.stderr)
+
+            (pkg / "03-test.md").write_text(
+                "# Testing: closure-gate-test\n<!-- godkey-open-defects: 2 -->\n## Summary\n- Covered nominal and boundary inputs with passing tests\n- [x] All verified\n",
+                encoding="utf-8",
+            )
+            res_tag = run_cli("archive", "closure-gate-test", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_tag.returncode, 0)
+            self.assertIn("godkey-open-defects", res_tag.stderr)
+
+            # Clean test report (unchecked checkbox inside fenced code block must NOT false-trigger)
+            (pkg / "03-test.md").write_text(
+                "# Testing: closure-gate-test\n\n## 2. Test Report\n\n### Chain Verification Matrix\n| Chain | Test File | Real Dependency Note | Status |\n|---|---|---|---|\n| Core calc | tests/test_calc.py | Real local execution | PASS |\n\n```markdown\n- [ ] Fenced example checkbox must be ignored\n```\n\n### Self-Check\n- [x] All own-implementation defects fixed and re-verified\n",
+                encoding="utf-8",
+            )
+
+            (pkg / "04-review.md").write_text(
+                "# Review: closure-gate-test\n\n## 2. Residual Risks\n- **Overall verdict**: BLOCK pending fixes\n- **Open P0 / P1 count**: P0 = 0, P1 = 0\n\n### Acceptance Checklist\n- [x] Lens A & B completed\n",
+                encoding="utf-8",
+            )
+            res_blk = run_cli("archive", "closure-gate-test", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_blk.returncode, 0)
+            self.assertIn("overall review verdict", res_blk.stderr)
+
+            (pkg / "04-review.md").write_text(
+                "# Review: closure-gate-test\n\n## 2. Residual Risks\n- **Overall verdict**: PASS\n- **Open P0 / P1 count**: P0 = 0, P1 = 2\n\n### Acceptance Checklist\n- [x] Lens A & B completed\n",
+                encoding="utf-8",
+            )
+            res_p1 = run_cli("archive", "closure-gate-test", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_p1.returncode, 0)
+            self.assertIn("P1=2", res_p1.stderr)
+
+            (pkg / "04-review.md").write_text(
+                "# Review: closure-gate-test\n\n## 2. Residual Risks\n- **Overall verdict**: PASS\n- **Open P0 / P1 count**: P0 = 0, P1 = 0\n\n## 3. Issue List\n### P1 High Priority\n- src/calc.py:1 missing type validation | Re-check status: OPEN\n\n### Acceptance Checklist\n- [x] Lens A & B completed\n",
+                encoding="utf-8",
+            )
+            res_open_item = run_cli("archive", "closure-gate-test", "--project-root", str(repo), cwd=repo)
+            self.assertNotEqual(res_open_item.returncode, 0)
+            self.assertIn("P0/P1 list item", res_open_item.stderr)
+
+            (pkg / "04-review.md").write_text(
+                "# Review: closure-gate-test\n\n## 2. Residual Risks\n- **Overall verdict**: Round 1 BLOCK -> Re-check PASS\n- **P0 / P1 / P2 / P3 count**: P0 = 0, P1 = 1 (all resolved), P2 = 0, P3 = 0\n\n## 3. Issue List\n### P1 High Priority\n- src/calc.py:1 missing type validation | Re-check status: OPEN -> Fixed PASS\n\n### Acceptance Checklist\n- [x] All Lens A/B and verification defects cleared\n",
+                encoding="utf-8",
+            )
+            res_pass = run_cli("archive", "closure-gate-test", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_pass.returncode, 0, res_pass.stdout + res_pass.stderr)
+            self.assertIn("ARCHIVE PASS", res_pass.stdout)
+
+            # Standalone review package (--type review) MUST be allowed to archive with BLOCK & open findings
+            run_cli("new", "review-baseline-audit", "--type", "review", "--state", "active", "--project-root", str(repo), cwd=repo)
+            rpkg = [p for p in (repo / "doc" / "04-changes" / "02-active").iterdir() if "review-baseline-audit" in p.name][0]
+            (rpkg / "04-review.md").write_text(
+                "<!-- godkey-package-type: review -->\n# Review: baseline-audit\n\n## 2. Residual Risks\n- **Overall verdict**: BLOCK pending future fix package\n- **Open P0 / P1 count**: P0 = 1, P1 = 3\n\n### P0 Blocker\n- src/calc.py:1 critical overflow bug | Re-check status: OPEN\n\n### Acceptance Checklist\n- [ ] Pending follow-up feature package\n",
+                encoding="utf-8",
+            )
+            res_rev = run_cli("archive", "review-baseline-audit", "--project-root", str(repo), cwd=repo)
+            self.assertEqual(res_rev.returncode, 0, res_rev.stdout + res_rev.stderr)
+            self.assertIn("ARCHIVE PASS", res_rev.stdout)
+
+    def test_archive_closure_adversarial_templates_tables_verdicts_and_redos(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            (repo / "src").mkdir()
+            (repo / "src" / "auth.py").write_text("def check(): return True\n", encoding="utf-8")
+            run_cli("init", "--profile", "lite", "--project-root", str(repo), cwd=repo)
+            run_git(repo, "add", ".")
+            run_git(repo, "commit", "-m", "chore: baseline")
+
+            run_cli("new", "adversarial-closure", "--state", "active", "--project-root", str(repo), cwd=repo)
+            pkg = [p for p in (repo / "doc" / "04-changes" / "02-active").iterdir() if p.is_dir()][0]
+            fill_feature_artifacts(pkg, "adversarial-closure")
+            (repo / "src" / "auth.py").write_text("def check(tok): return bool(tok)\n", encoding="utf-8")
+            with (repo / "doc" / "02-architecture-and-design.md").open("a", encoding="utf-8") as fh:
+                fh.write("\n### Auth Module\n- `check(tok)` validates non-empty tokens.\n")
+
+            (pkg / "03-test.md").write_text(
+                "# Testing: adversarial-closure\n\n"
+                "## 1. Test Plan (Testing Workflow Pass 0-1)\n\n"
+                "### Key Test Cases\n"
+                "| ID | Scenario | Input / Action | Expected Result | Priority |\n"
+                "|---|---|---|---|---|\n"
+                "| TC-03 | Error path | Empty token | Error 400 returned | P1 |\n"
+                "| TC-04 | Bad format | Invalid sig | FAIL (blocked) | P1 |\n\n"
+                "## 2. Test Report (Testing Workflow Pass 5)\n\n"
+                "### Chain Verification Matrix\n"
+                "| Chain | Test File | Command (escaped \\| pipe) | Status |\n"
+                "|---|---|---|---|\n"
+                "| Auth chain | tests/test_auth.py | `echo a \\| pytest` | ❌ FAIL -> ✅ PASS |\n\n"
+                "### Test Hygiene & Anti-Goodhart Self-Check\n"
+                "- [x] All checks and reproduced own defects cleared\n",
+                encoding="utf-8",
+            )
+            (pkg / "04-review.md").write_text(
+                "# Review: adversarial-closure\n\n"
+                "## 2. Residual Risks\n"
+                "- **Overall verdict**: PASS (no failed checks, zero blocked items)\n"
+                "- **Open P0 / P1 count**: P0 = 1 -> 0, P1 = 2 -> 0\n\n"
+                "## 3. Issue List\n"
+                "### P1 High Priority\n"
+                "- api.py:20 fixed handling when upstream returns status: failed | Re-check status: Fixed PASS\n\n"
+                "### Acceptance Checklist\n"
+                "- [x] All cleared\n",
+                encoding="utf-8",
+            )
+            clean_test = (pkg / "03-test.md").read_text(encoding="utf-8")
+            clean_review = (pkg / "04-review.md").read_text(encoding="utf-8")
+
+            for body in (
+                "# Testing\n\n## 2. Test Report\n| Chain | Status |\n|---|---|\n| A | [FAIL] |\n- [x] ok\n",
+                "# Testing\n\n## 2. Test Report\n| Chain | Status |\n|---|---|\n| B | 🔴 FAIL |\n- [x] ok\n",
+                "# Testing\n\n## 2. Test Report\n| Chain | Status |\n|---|---|\n| C | 2 passed, 1 failed |\n- [x] ok\n",
+            ):
+                (pkg / "03-test.md").write_text(body, encoding="utf-8")
+                res = run_cli("archive", "adversarial-closure", "--project-root", str(repo), cwd=repo)
+                self.assertNotEqual(res.returncode, 0, body)
+            (pkg / "03-test.md").write_text(clean_test, encoding="utf-8")
+
+            for body in (
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: PASS\n## 3. Issue List\n### P1 High Priority\n| Lens | File | Description | Status |\n|---|---|---|---|\n| B | api.py:10 | Incorrect status code returned | OPEN |\n- [x] ok\n",
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: PASS\n## 3. Issue List\n### P1 High Priority\n#### P1-1 Auth bypass\n- **Status**: OPEN (waiting for fix)\n- [x] ok\n",
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: PASS\n## 3. Issue List\n### P0 Blocker\n- parser.py:88 | Status: OPEN | Suggest changing fn() -> Result\n- [x] ok\n",
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: BLOCK pending fixes (zero unresolved P0, 1 open P1)\n- [x] ok\n",
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: PASS\n- **P0 / P1 count**: P0 = 1 (all fixed), P1 = 1 (OPEN)\n- [x] ok\n",
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: PASS\n- **P0 / P1 count**: P0 = 0, P1 = 10 (all resolved? no, 10 open)\n- [x] ok\n",
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: PASS\n## 3. Issue List\n### P1 High Priority\n- src/auth.py:12 missing refresh check | Re-check status: BLOCKED (deferred)\n- [x] ok\n",
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: PASS\n## 3. Issue List\n### P1 High Priority\n- src/auth.py:12 missing refresh check | 复检状态：遗留待修（下版本处理）\n- [x] ok\n",
+                "# Review\n## 2. Residual Risks\n- **Overall verdict**: PASS\n## 3. Issue List\n### P0 Blocker\n- src/auth.py:18 privilege escalation | 复检状态：阻塞（待确认）\n- [x] ok\n",
+            ):
+                (pkg / "04-review.md").write_text(body, encoding="utf-8")
+                res = run_cli("archive", "adversarial-closure", "--project-root", str(repo), cwd=repo)
+                self.assertNotEqual(res.returncode, 0, body)
+
+            (pkg / "04-review.md").write_text(
+                clean_review + "\n### P1 High Priority\n- src/auth.py:2 status:" + (" " * 5000) + "PASS\n",
+                encoding="utf-8",
+            )
+            t0 = time.monotonic()
+            res_ok = run_cli("archive", "adversarial-closure", "--project-root", str(repo), cwd=repo)
+            elapsed = time.monotonic() - t0
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+            self.assertIn("ARCHIVE PASS", res_ok.stdout)
+            self.assertLess(elapsed, 5.0, f"suspected ReDoS: elapsed={elapsed:.2f}s")
+
 
 if __name__ == "__main__":
     unittest.main()

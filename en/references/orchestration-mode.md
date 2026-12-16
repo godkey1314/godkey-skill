@@ -65,9 +65,9 @@ Configured under `.godkey.json` `orchestration` (default `"single"`):
 5. **Independent unseen holdout verification**: For rules, parsers, algorithms, and data pipelines, run one frozen-code check against zero-overlap unseen samples or adversarial edge cases, separating own design defects from upstream physical limits.
 
 ### Pass 5: Anti-Good-News Delivery, Compaction Stop-Loss & Gate Archive
-- Both chat delivery and `04-review.md` report **residual defects & uncovered blind spots FIRST, verified highlights LAST**; never declare `0 P0/P1/P2` or archive early while known own design defects remain.
+- Both chat delivery and `04-review.md` report **residual defects & uncovered blind spots FIRST, verified highlights LAST**; any own-implementation defect reproduced during testing/verification blocks archive as P1, any external/upstream limitation claim requires raw input + actual output + local code evidence, and never declare `0 P0/P1/P2` or archive with open bugs.
 - Lead runs `godkey_gate.py check-sync` / `archive` and pastes actual `PASS` output.
-- **Compaction stop-loss**: After finishing an archived package or hitting repeated compactions in one session, proactively advise starting a fresh session instead of cramming another large feature into degraded context.
+- **Compaction stop-loss**: After finishing an archived package or hitting repeated compactions in one session, proactively advise starting a fresh session instead of cramming another large feature into degraded context — and never rush `archive` due to context fatigue (stop cleanly in `02-active/` for handoff instead).
 
 ---
 
@@ -138,7 +138,8 @@ python <skill-path>/scripts/godkey_gate.py install-harness-hooks --harness all -
 ```
 
 Powered by `godkey_gate.py guard` (active only in repos with `.godkey.json`; zero friction on pure reads or doc edits):
-1. **Compaction recovery & stop-loss alert**: Detects `CHECKPOINT` / `compact` boundaries and injects GodKey invariants + active package paths once per compaction (adding a fresh-session stop-loss reminder after repeated compactions);
+1. **Compaction recovery & stop-loss alert**: Detects `CHECKPOINT` / `compact` boundaries and injects GodKey invariants + active package paths once per compaction (adding an anti-rush-archive fresh-session stop-loss reminder after repeated compactions);
 2. **Per-file required standards hard block**: Blocks business source edits (`deny` / exit `2`) until `SKILL.md` AND every file configured in `.godkey.json` `guard.requiredStandards` for the active role have been read in the current window (or post-compaction), naming missing files explicitly;
 3. **Automatic subagent protocol injection (multi-workspace deduplicated)**: Prepends role-specific required standards paths and invariants into non-browser/image subagent prompts (isolating blind reviewers from plans, locking read-only roles, and deduplicating across multi-root workspaces so only the target workspace's header stays);
-4. **Opt-in Lead source-edit lock**: `guard.blockLeadSourceEdits` defaults to `false` (allowing minor wrap-up polish without spawning cold-start Workers); set to `"orchestrator"` (per active orchestrated package) or `true` (global) to mechanically block Lead edits outside `godkey-lead-owned`.
+4. **Opt-in Lead source-edit lock**: `guard.blockLeadSourceEdits` defaults to `false` (allowing minor wrap-up polish without spawning cold-start Workers); set to `"orchestrator"` (per active orchestrated package) or `true` (global) to mechanically block Lead edits outside `godkey-lead-owned`;
+5. **Opt-in archive approval guard**: `guard.requireArchiveApproval` defaults to `false` (zero shell hook overhead); when set to `true` and hooks are reinstalled, subagent `godkey_gate.py archive` calls are denied and Lead archive calls require explicit user confirmation.
